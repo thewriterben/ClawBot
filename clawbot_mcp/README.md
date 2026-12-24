@@ -18,7 +18,7 @@ python -m clawbot_mcp.server
 | `reach` | sampled reachability, with sample count and seed |
 | `hold` | static gravity load per joint, labelled an upper bound |
 | `can_it` | the affordance verdict — four answers, none of them an unqualified yes |
-| `bill_of_parts` | the parts list in OpenBuildCore's vocabulary |
+| `bill_of_parts` | the parts list in OpenBuildCore's vocabulary, with `size_is_placeholder` on every size that still cites `TODO(source)` |
 | `export_urdf` | URDF, or the joints that make it inexpressible |
 | `validate` | every rule, read-only |
 

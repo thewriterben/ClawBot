@@ -335,20 +335,23 @@ def test_a_project_is_emitted_only_from_sizes_with_a_source():
     a part to make: a size nobody has measured, on its way to a machine."""
     server = load()
 
-    def ask(citation):
+    def ask(citation, as_project=True):
         record = {"robot_id": "t", "base_link": "base",
                   "links": [{"link_id": "base", "source": {"citation": citation},
                              "make": {"size_mm": {"x": 1, "y": 2, "z": 3},
                                       "material": "petg"}}],
                   "policy": {"categories": ["none"], "taxonomy_version": "v0.1"}}
         with _only_robot(server, json.dumps(record)):
-            return server.bill_of_parts("t", as_project=True)
+            return server.bill_of_parts("t", as_project=as_project)
 
     assert ask("test fixture")["verdict"] == "emitted"
     answer = ask("TODO(source)")
     assert answer["verdict"] == "refused" and "link 'base'" in answer["detail"]
     assert "openbuildcore_project" not in answer
-    assert answer["manifest"]["make"], "the plain bill of parts is ungated"
+    # The plain bill of parts is ungated, so the size goes out there and says what it is.
+    plain = ask("TODO(source)", as_project=False)
+    assert plain == answer["manifest"]
+    assert plain["make"][0]["size_is_placeholder"] and "link 'base'" in plain["warnings"][0]
 
 
 def test_validate_reports_a_joint_whose_actuator_has_no_record():

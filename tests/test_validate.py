@@ -691,6 +691,63 @@ def test_a_joint_whose_actuator_has_no_record_is_refused():
     assert code == 0 and "all valid" in said
 
 
+def check_folder(**directories):
+    """Check a whole `data/`, given as directory -> file name -> record."""
+    report = validate.Report()
+    with tempfile.TemporaryDirectory() as data:
+        for directory, docs in directories.items():
+            (Path(data) / directory).mkdir()
+            for name, doc in docs.items():
+                (Path(data) / directory / f"{name}.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+        validate.check_data(Path(data), report)
+    return report
+
+
+def test_a_faulty_robot_hides_nothing_about_the_ones_after_it():
+    """The check of a robot stopped at any failure in the report, and the report also holds
+    those of the robots before it. So a robot after a faulty one was not checked beyond
+    its required fields, and its assembly was told that the robot is not there."""
+    robots = {rid: robot(robot_id=rid, source=None) for rid in ("a", "b", "z")}
+    del robots["b"]["schema_version"], robots["b"]["kind"]
+    robots["z"]["joints"][0]["actuator_id"] = "gone"
+    assemblies = {f"assembly-{rid}": {"robot_id": rid, "source": SRC, "steps": [
+        {"step_id": "s", "joins": ["gone"]}]} for rid in ("b", "z")}
+    harnesses = {f"harness-{rid}": {"robot_id": rid, "source": SRC, "channels": [
+        {"joint_id": "gone", "inverted": False}]} for rid in ("b", "z")}
+
+    report = check_folder(robots=robots, assemblies=assemblies, harnesses=harnesses)
+    assert report.failures == [
+        "a.json: robot has no source; a physical claim needs a citation",
+        "b.json: missing required field 'schema_version'",
+        "b.json: missing required field 'kind'",
+        "z.json: robot has no source; a physical claim needs a citation",
+        "z joint 'j1': actuator_id 'gone' is not in data/actuators/",
+        "assembly-z.json step 's': joins link 'gone', not in the robot record",
+        "harness-z.json channel for 'gone': joint 'gone' is not in the robot record"]
+    # The file of `b` is there, so these two must not say that it is missing.
+    assert [warning for warning in report.warnings if "robot_id" in warning] == [
+        f"{name}-b.json: robot_id 'b' has no complete record in data/robots/, so this file "
+        f"was not checked against it" for name in ("assembly", "harness")]
+
+
+def test_a_value_of_the_wrong_type_ends_the_check_of_its_own_robot_only():
+    """It could end the whole check in a traceback, which names no file."""
+    for field, value in (("source", "a data sheet"), ("joints", 7), ("robot_id", ["m"])):
+        report = check_folder(robots={"a": robot(robot_id="a", source=None),
+                                      "m": robot(**{field: value}),
+                                      "z": robot(robot_id="z", source=None)})
+        assert [said.split(":")[0] for said in report.failures] == [
+            "a.json", "m.json", "z.json"], report.failures
+        assert "wrong type" in report.failures[1]
+        assert "robot.schema.json" in report.failures[1]
+
+    odd = robot()
+    odd["joints"][0]["actuator_id"] = ["servo"]
+    assert check_folder(robots={"odd": odd}).failures == [
+        "fixture joint 'j1': actuator_id '['servo']' is not in data/actuators/"]
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failed = 0

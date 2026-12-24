@@ -255,7 +255,11 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
     declaration** (ADR-0019). An undeclared record refuses, because emitting it
     would make the `none` declaration on the author's behalf at the far end. A link
     or a joint that cites `TODO(source)` refuses as well, because somebody would
-    print the placeholder (ADR-0028). The plain bill of parts is ungated.
+    print the placeholder (ADR-0028).
+
+    The plain bill of parts is ungated. There a size that is still a placeholder is
+    marked `size_is_placeholder`, and `warnings` gives the reason not to print from
+    the list.
 
     An assembly or a harness has to be recorded for this robot."""
     robot = _robot(robot_id)
