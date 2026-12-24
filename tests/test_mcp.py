@@ -179,7 +179,9 @@ BAD_POSES = (
     ('{"j": NaN}', "got NaN for 'j'"),
     ('{"j": 1e999}', "got Infinity for 'j'"),
     ('{"j": 1' + "0" * 400 + "}", "to a finite number"),       # too large for a float
+    ('{"j9": 1.0}', "names joint 'j9', which robot 't' does not have"),
 )
+BAD_TARGETS = ("left", "100,left,0", "100", "100,100", "100,100,0,999", "inf,0,0", "0,0,nan")
 REFUSED = (
     [(tool, {"robot_id": "nope"}, "no robot 'nope'")
      for tool in ("describe_robot", "forward_kinematics", "reach", "hold",
@@ -187,9 +189,11 @@ REFUSED = (
     + [("can_it", {"robot_id": "nope", "target_mm": "0,0,0"}, "no robot 'nope'")]
     + [(tool, {"robot_id": "t", "pose_json": pose}, reason)
        for tool in ("forward_kinematics", "hold") for pose, reason in BAD_POSES]
-    + [(tool, {"robot_id": "t", "target_mm": target}, "target_mm is not numbers")
-       for tool, target in (("reach", "left"), ("reach", "100,left,0"),
-                            ("can_it", "left"), ("can_it", "100,left,0"), ("can_it", ""))]
+    + [(tool, {"robot_id": "t", "target_mm": target}, "target_mm is not three finite numbers")
+       for tool, targets in (("reach", BAD_TARGETS), ("can_it", BAD_TARGETS + ("",)))
+       for target in targets]
+    + [("bill_of_parts", {"robot_id": "t", "assembly_id": "nope"}, "no assembly 'nope'"),
+       ("bill_of_parts", {"robot_id": "t", "harness_id": "nope"}, "no harness 'nope'")]
 )
 # Enough of a record for these: a pose or a target is refused before anything is computed.
 BARE = '{"robot_id": "t", "base_link": "base"}'
@@ -270,6 +274,26 @@ def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
             verdict = tool("t")
             assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool")
             assert "'gone'" in verdict["detail"]
+
+
+def test_fk_answers_only_from_numbers_with_a_source():
+    """ADR-0028. The command line held to it, and this server added an unsourced tool
+    offset anyway. Everything that lacks a source is named in the one answer."""
+    server = load()
+
+    def ask(joint, tool):
+        record = {"robot_id": "t", "base_link": "base",
+                  "joints": [{"joint_id": "j1", "type": "fixed", "parent": "base",
+                              "child": "l1", "source": {"citation": joint}}],
+                  "tool": {"offset": {"xyz_mm": {"x": 100}}, "source": {"citation": tool}}}
+        with _only_robot(server, json.dumps(record)):
+            return server.forward_kinematics("t")
+
+    assert ask("test fixture", "test fixture")["tool_mm"] == [100, 0, 0]
+    for joint, missing in (("test fixture", "tool"), ("TODO(source)", "joint 'j1', tool")):
+        verdict = ask(joint, "TODO(source)")
+        assert (verdict["verdict"], verdict["missing"]) == ("incomplete", missing)
+        assert "tool_mm" not in verdict
 
 
 if __name__ == "__main__":

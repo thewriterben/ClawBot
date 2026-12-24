@@ -125,6 +125,16 @@ def test_unreachable_link_is_refused():
     assert refuses(run("robot", doc), "not reachable from base_link")
 
 
+def test_a_tool_has_to_sit_on_a_declared_link():
+    """Without that link there is no tool position, so no reach and no capacity either.
+    Left out is not wrong: the schema says what it means, the leaf link."""
+    tool = {"tool_id": "probe", "offset": {}, "source": SRC}
+    report = run("robot", robot(tool=dict(tool, attached_to="gone")))
+    assert refuses(report, "tool.attached_to 'gone' is not a declared link")
+    for present in (dict(tool, attached_to="arm"), tool):
+        assert run("robot", robot(tool=present)).failures == []
+
+
 def test_branching_tree_is_allowed():
     """The contradiction ADR-0008 resolved: a tree branches, a serial chain does not."""
     doc = robot()

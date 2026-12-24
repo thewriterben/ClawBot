@@ -21,7 +21,9 @@ make an answer true travel inside the answer**, never in documentation
   modelled (ADR-0004). The word "upper bound" travels with the number.
 
 Any missing input makes the answer `incomplete` and **names what is missing** —
-never a default that lets the computation proceed. Stdlib only.
+never a default that lets the computation proceed. A question that cannot be used
+as asked, such as a target with two numbers or a pose for a joint this robot does
+not have, is refused with the reason before anything is computed. Stdlib only.
 """
 from __future__ import annotations
 
@@ -97,7 +99,8 @@ def position(matrix):
 
 
 def distance(a, b):
-    return math.sqrt(sum((p - q) ** 2 for p, q in zip(a, b)))
+    # strict: a point that is short of an axis is an error, not a nearer point
+    return math.sqrt(sum((p - q) ** 2 for p, q in zip(a, b, strict=True)))
 
 
 # ------------------------------------------------------------------------- model
@@ -230,6 +233,23 @@ def tool_offset_description(robot: dict) -> str:
     xyz = (tool.get("offset") or {}).get("xyz_mm") or {}
     return (f"tool '{tool.get('tool_id', 'unnamed')}' at "
             f"({xyz.get('x', 0)}, {xyz.get('y', 0)}, {xyz.get('z', 0)}) mm")
+
+
+def fk_verdict(robot: dict, pose: dict) -> dict:
+    """Where every link and the tool sit, or what is missing to say so."""
+    try:
+        refuse_on_placeholder(robot, "joints", "tool")
+        frames = forward_kinematics(robot, pose)
+        tool_mat, _ = tool_matrix(robot, frames)
+    except Incomplete as exc:
+        return {"verdict": "incomplete", "missing": exc.missing, "detail": exc.detail}
+    return {
+        "relative_to": robot["base_link"],
+        "tool_offset": tool_offset_description(robot),
+        "links_mm": {lid: [round(c, 4) for c in position(m)]
+                     for lid, m in sorted(frames.items())},
+        "tool_mm": [round(c, 4) for c in position(tool_mat)],
+    }
 
 
 # -------------------------------------------------------------------- reachability
@@ -587,16 +607,54 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     )
 
 
+# -------------------------------------------------------------------- the question
+#
+# What a caller sends is checked here, once for the two command lines and the MCP
+# server. The ValueError says what is wrong, and each of them puts its own name for
+# the input in front. It is never a SystemExit: that would end the server.
+
+def parse_target(text: str) -> tuple:
+    """X,Y,Z in mm. Two numbers are not a point whose z does not matter."""
+    try:
+        point = tuple(float(c) for c in text.split(","))
+    except ValueError:
+        point = ()
+    if len(point) != 3 or not all(map(math.isfinite, point)):
+        raise ValueError(f"is not three finite numbers in the form X,Y,Z: {text!r}")
+    return point
+
+
+def check_pose(robot: dict, pose: dict) -> None:
+    """Every value a finite number, and every joint one that this robot has."""
+    for joint_id, value in pose.items():
+        # The bound turns away infinity (which is how Python reads 1e999), NaN, and an
+        # integer too large for a float. No joint sits at any of them.
+        if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
+            raise ValueError(f"must map joint_id to a finite number, "
+                             f"got {json.dumps(value)} for '{joint_id}'")
+    known = joint_index(robot)
+    unknown = ", ".join(f"joint '{jid}'" for jid in pose if jid not in known)
+    if unknown:
+        raise ValueError(f"names {unknown}, which robot '{robot.get('robot_id')}' "
+                         f"does not have")
+
+
 # ----------------------------------------------------------------------------- cli
 
-def parse_pose(text: str | None) -> dict:
-    if not text:
-        return {}
-    out = {}
-    for pair in text.split(","):
-        key, _, value = pair.partition("=")
-        out[key.strip()] = float(value)
-    return out
+def parse_pose(robot: dict, text: str) -> dict:
+    pose = {}
+    try:
+        for pair in text.split(",") if text else []:
+            key, _, value = pair.partition("=")
+            pose[key.strip()] = float(value)
+    except ValueError:
+        raise SystemExit(f"--pose is not numbers in the form j1=0.5,j2=-0.2: "
+                         f"{text!r}") from None
+    try:
+        check_pose(robot, pose)
+    except ValueError as exc:
+        raise SystemExit(f"--pose {exc}") from exc
+    return pose
 
 
 def main() -> int:
@@ -623,30 +681,20 @@ def main() -> int:
     robot = load_robot(args.robot_id)
 
     if args.command == "fk":
-        try:
-            refuse_on_placeholder(robot, "joints", "tool")
-            frames = forward_kinematics(robot, parse_pose(args.pose))
-        except Incomplete as exc:
-            print(json.dumps({"verdict": "incomplete", "missing": exc.missing,
-                              "detail": exc.detail}, indent=2))
-            return 1
-        tool_mat, _ = tool_matrix(robot, frames)
-        print(json.dumps({
-            "relative_to": robot["base_link"],
-            "tool_offset": tool_offset_description(robot),
-            "links_mm": {lid: [round(c, 4) for c in position(m)]
-                         for lid, m in sorted(frames.items())},
-            "tool_mm": [round(c, 4) for c in position(tool_mat)],
-        }, indent=2))
-        return 0
+        verdict = fk_verdict(robot, parse_pose(robot, args.pose))
+        print(json.dumps(verdict, indent=2))
+        return 1 if verdict.get("verdict") == "incomplete" else 0
 
     if args.command == "reach":
-        target = tuple(float(c) for c in args.target.split(",")) if args.target else None
+        try:
+            target = None if args.target is None else parse_target(args.target)
+        except ValueError as exc:
+            raise SystemExit(f"--target {exc}") from exc
         verdict = reach_verdict(robot, target, args.tolerance, args.samples, args.seed)
         print(json.dumps(verdict, indent=2))
         return 0 if verdict["verdict"] in ("reachable", "sampled") else 1
 
-    verdict = hold_verdict(robot, parse_pose(args.pose), args.payload_g)
+    verdict = hold_verdict(robot, parse_pose(robot, args.pose), args.payload_g)
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["verdict"] == "holds" else 1
 
