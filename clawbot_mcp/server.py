@@ -44,6 +44,7 @@ import validate as validate_lib  # noqa: E402
 
 try:
     from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
         "Missing or too-old dependency. Run: pip install -r clawbot_mcp/requirements.txt"
@@ -71,15 +72,43 @@ def _read(directory: str) -> list:
     return out
 
 
+# An input that cannot be used is refused with a ToolError that names it. From SDK
+# 2.1 on, an ordinary exception counts as a crash: the caller reads only which tool
+# failed, and the reason stays in this server's log. So a ToolError is for what the
+# caller sent. A record that does not parse stays the fault it is, and a verdict of
+# "incomplete" or "refused" is an answer, returned like any other.
+
+
 def _robot(robot_id: str) -> dict:
     for doc in _read("robots"):
         if doc.get("robot_id") == robot_id:
             return doc
-    raise ValueError(f"no robot '{robot_id}' in data/robots/")
+    raise ToolError(f"no robot '{robot_id}' in data/robots/")
 
 
 def _pose(pose_json: str) -> dict:
-    return json.loads(pose_json) if pose_json else {}
+    if not pose_json:
+        return {}
+    try:
+        pose = json.loads(pose_json)
+    except ValueError as exc:       # not JSON, or an integer longer than Python reads
+        raise ToolError(f"pose_json cannot be read as JSON: {exc}") from exc
+    if not isinstance(pose, dict):
+        raise ToolError(f"pose_json must map joint_id to a number, got {json.dumps(pose)}")
+    for joint_id, value in pose.items():
+        # The bound turns away infinity (which is how Python reads 1e999), NaN, and an
+        # integer too large for a float. No joint sits at any of them.
+        if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
+            raise ToolError(f"pose_json must map joint_id to a finite number, "
+                            f"got {json.dumps(value)} for '{joint_id}'")
+    return pose
+
+
+def _target(target_mm: str) -> tuple:
+    try:
+        return tuple(float(c) for c in target_mm.split(","))
+    except ValueError as exc:
+        raise ToolError(f"target_mm is not numbers in the form X,Y,Z: {exc}") from exc
 
 
 @server.tool()
@@ -144,9 +173,9 @@ def forward_kinematics(robot_id: str, pose_json: str = "") -> dict:
     robot = _robot(robot_id)
     try:
         frames = kin.forward_kinematics(robot, _pose(pose_json))
+        tool_mat, _ = kin.tool_matrix(robot, frames)
     except kin.Incomplete as exc:
         return {"verdict": "incomplete", "missing": exc.missing, "detail": exc.detail}
-    tool_mat, _ = kin.tool_matrix(robot, frames)
     return {
         "relative_to": robot["base_link"],
         "tool_offset": kin.tool_offset_description(robot),
@@ -167,7 +196,7 @@ def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
     unreached target returns `no-sample-reached-it` with the sample count, never
     "unreachable" (ADR-0013)."""
     samples, clamped = _clamp_samples(samples)
-    target = tuple(float(c) for c in target_mm.split(",")) if target_mm else None
+    target = _target(target_mm) if target_mm else None
     verdict = kin.reach_verdict(_robot(robot_id), target, tolerance_mm, samples, seed)
     return dict(verdict, clamped=clamped) if clamped else verdict
 
@@ -197,7 +226,7 @@ def can_it(robot_id: str, target_mm: str, payload_g: float = 0.0,
     There is deliberately **no score**. An affordance float is a frequency
     estimate and no trials were run; rank on `margin_nm`, which has units."""
     samples, clamped = _clamp_samples(samples)
-    target = tuple(float(c) for c in target_mm.split(","))
+    target = _target(target_mm)
     verdict = aff_lib.affordance(_robot(robot_id), target, payload_g,
                                  tolerance_mm, samples, seed)
     return dict(verdict, clamped=clamped) if clamped else verdict

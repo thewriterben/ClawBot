@@ -9,14 +9,24 @@ Two invariants from ADR-0016 are easy to break by accident and hard to notice:
   strips the assumptions ADR-0003/0004/0013/0015 require to travel inside the
   value, and a tool result gets summarised by a model before a human sees it.
 
+A third depends on the SDK as much as on this repo:
+
+* **a refusal reaches the caller with its reason** — from SDK 2.1 on, an ordinary
+  exception counts as a crash and its text stays on the server. So the refusals
+  below are read where the caller reads them, at the far end of a real call.
+
 Skips rather than passes when the MCP SDK is absent.
 
     python tests/test_mcp.py
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -157,6 +167,109 @@ def test_every_tool_has_a_docstring_that_states_its_refusal():
         doc = inspect.getdoc(getattr(server, name)) or ""
         assert "ADR-" in doc, f"{name} docstring cites no decision"
         assert len(doc) > 200, f"{name} docstring is too thin to carry its caveats"
+
+
+# What each tool refuses, and the words its caller has to be able to read.
+BAD_POSES = (
+    ("not json", "pose_json cannot be read as JSON"),
+    ("9" * 5000, "pose_json cannot be read as JSON"),    # more digits than Python reads
+    ("[1, 2]", "got [1, 2]"),
+    ('{"j": "left"}', "got \"left\" for 'j'"),
+    ('{"j": null}', "got null for 'j'"),
+    ('{"j": NaN}', "got NaN for 'j'"),
+    ('{"j": 1e999}', "got Infinity for 'j'"),
+    ('{"j": 1' + "0" * 400 + "}", "to a finite number"),       # too large for a float
+)
+REFUSED = (
+    [(tool, {"robot_id": "nope"}, "no robot 'nope'")
+     for tool in ("describe_robot", "forward_kinematics", "reach", "hold",
+                  "bill_of_parts", "export_urdf")]
+    + [("can_it", {"robot_id": "nope", "target_mm": "0,0,0"}, "no robot 'nope'")]
+    + [(tool, {"robot_id": "t", "pose_json": pose}, reason)
+       for tool in ("forward_kinematics", "hold") for pose, reason in BAD_POSES]
+    + [(tool, {"robot_id": "t", "target_mm": target}, "target_mm is not numbers")
+       for tool, target in (("reach", "left"), ("reach", "100,left,0"),
+                            ("can_it", "left"), ("can_it", "100,left,0"), ("can_it", ""))]
+)
+# Enough of a record for these: a pose or a target is refused before anything is computed.
+BARE = '{"robot_id": "t", "base_link": "base"}'
+
+
+@contextlib.contextmanager
+def _only_robot(server, record: str):
+    """`server` with this text as its one robot record."""
+    with tempfile.TemporaryDirectory() as folder:
+        robots = Path(folder) / "data" / "robots"
+        robots.mkdir(parents=True)
+        (robots / "t.json").write_text(record, encoding="utf-8")
+        original, server.ROOT = server.ROOT, Path(folder)
+        try:
+            yield
+        finally:
+            server.ROOT = original
+
+
+def _ask(server, method: str, *args):
+    """What a client gets through the real SDK, both ends in this process."""
+    from mcp import Client
+
+    async def ask():
+        async with Client(server.server) as client:
+            return await getattr(client, method)(*args)
+    return asyncio.run(ask())
+
+
+def test_every_refusal_is_raised_as_a_tool_error():
+    """The next test cannot tell on SDK 2.0, which passes on any exception's text."""
+    server = load()
+    with _only_robot(server, BARE):
+        for tool, arguments, _ in REFUSED:
+            try:
+                getattr(server, tool)(**arguments)
+            except server.ToolError:
+                continue
+            raise AssertionError(f"{tool}({str(arguments)[:60]}) was not refused")
+
+
+def test_every_refusal_reaches_the_caller_with_its_reason():
+    server = load()
+    unread = []
+    with _only_robot(server, BARE):
+        for tool, arguments, reason in REFUSED:
+            answer = _ask(server, "call_tool", tool, arguments)
+            text = answer.content[0].text
+            if not answer.is_error or reason not in text:
+                unread.append(f"{tool}({str(arguments)[:60]}): {text[:90]}")
+    assert not unread, f"the caller cannot read why: {unread}"
+
+
+def test_every_tool_that_takes_an_input_is_made_to_refuse():
+    server = load()
+    takes_input = {tool.name for tool in _ask(server, "list_tools").tools
+                   if inspect.signature(getattr(server, tool.name)).parameters}
+    assert {tool for tool, _, _ in REFUSED} == takes_input
+
+
+def test_a_damaged_record_is_a_fault_not_a_refusal():
+    """The caller did nothing wrong, so nothing may tell it that it did."""
+    server = load()
+    with _only_robot(server, "{ not json"):
+        try:
+            server.describe_robot("t")
+        except json.JSONDecodeError:
+            return
+    raise AssertionError("a record that is not JSON raised no JSONDecodeError")
+
+
+def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
+    """`incomplete` names the missing input here as it does everywhere else."""
+    server = load()
+    record = {"robot_id": "t", "base_link": "base", "tool": {"attached_to": "gone"}}
+    with _only_robot(server, json.dumps(record)):
+        for tool in (server.forward_kinematics, server.hold):
+            verdict = tool("t")
+            assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool")
+            assert "'gone'" in verdict["detail"]
 
 
 if __name__ == "__main__":
