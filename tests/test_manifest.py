@@ -277,6 +277,52 @@ def test_an_undeclared_record_emits_no_policy_field_at_all():
     jsonschema.validate(project, load_obc_schema())
 
 
+# ------------------------------------------------------------ ADR-0028: the size gate
+
+def test_a_project_has_to_pass_both_gates():
+    """`check_project` is the one question the command line and the MCP server ask. The
+    server once asked only for the declaration, and sent placeholder sizes out. A record
+    hears of every gate it fails at once, and of no other."""
+    undeclared, unmeasured = "on your behalf", "link 'base'"
+    placeheld = declared("none")
+    placeheld["links"][0]["source"] = {"citation": "TODO(source): measure it"}
+    neither = {key: value for key, value in placeheld.items() if key != "policy"}
+    for robot, reasons in ((fixture_robot(), [undeclared]), (placeheld, [unmeasured]),
+                           (neither, [undeclared, unmeasured])):
+        try:
+            manifest.check_project(robot)
+        except manifest.ProjectRefusal as exc:
+            assert [r for r in (undeclared, unmeasured) if r in str(exc)] == reasons
+            continue
+        raise AssertionError(f"emitted, although it should say {reasons}")
+    assert manifest.check_project(declared("none")) == []
+    assert "regulated.medical" in manifest.check_project(declared("regulated.medical"))[0]
+
+
+# --------------------------------------------------- whose assembly and whose harness
+
+def test_a_record_of_another_robot_is_refused_and_both_robots_are_named():
+    """Its fasteners and its controller were added to the list, where nothing tells them
+    from this robot's own parts."""
+    ours = fixture_assembly()
+    theirs = {**ours, "robot_id": "other"}
+    harness = {"harness_id": "h", "robot_id": "other"}
+    for assembly, wiring, foreign in (
+            (theirs, None, "assembly 'a' is for robot 'other'"),
+            (ours, harness, "harness 'h' is for robot 'other'"),
+            (theirs, harness, "assembly 'a' is for robot 'other' and harness 'h' is for "
+                              "robot 'other'"),
+            ({"assembly_id": "a"}, None, "assembly 'a' is for robot None")):
+        try:
+            manifest.check_same_robot(fixture_robot(), assembly, wiring)
+        except ValueError as exc:
+            assert str(exc) == f"{foreign}, not for 'seam-fixture'"
+            continue
+        raise AssertionError(f"accepted, although {foreign}")
+    manifest.check_same_robot(fixture_robot(), ours, {**harness, "robot_id": "seam-fixture"})
+    manifest.check_same_robot(fixture_robot(), None, None)
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failed = skipped = 0

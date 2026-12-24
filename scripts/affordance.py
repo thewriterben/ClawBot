@@ -174,6 +174,8 @@ def main() -> int:
         target = kin.parse_target(args.target)
     except ValueError as exc:
         raise SystemExit(f"--target {exc}") from exc
+    kin.check_flags({"--payload-g": args.payload_g, "--tolerance": args.tolerance,
+                     "--samples": args.samples})
     verdict = affordance(robot, target, args.payload_g, args.tolerance,
                          args.samples, args.seed)
     print(json.dumps(verdict, indent=2))

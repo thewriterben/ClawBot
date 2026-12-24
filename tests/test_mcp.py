@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -182,6 +183,12 @@ BAD_POSES = (
     ('{"j9": 1.0}', "names joint 'j9', which robot 't' does not have"),
 )
 BAD_TARGETS = ("left", "100,left,0", "100", "100,100", "100,100,0,999", "inf,0,0", "0,0,nan")
+# Every amount a tool can be asked for, with what else that tool has to be given.
+AMOUNTS = (
+    ("reach", {}, "tolerance_mm"), ("reach", {}, "samples"), ("hold", {}, "payload_g"),
+    *(("can_it", {"target_mm": "0,0,0"}, name)
+      for name in ("payload_g", "tolerance_mm", "samples")),
+)
 REFUSED = (
     [(tool, {"robot_id": "nope"}, "no robot 'nope'")
      for tool in ("describe_robot", "forward_kinematics", "reach", "hold",
@@ -194,23 +201,33 @@ REFUSED = (
        for target in targets]
     + [("bill_of_parts", {"robot_id": "t", "assembly_id": "nope"}, "no assembly 'nope'"),
        ("bill_of_parts", {"robot_id": "t", "harness_id": "nope"}, "no harness 'nope'")]
+    + [("bill_of_parts", {"robot_id": "t", f"{kind}_id": "theirs"},
+        f"{kind} 'theirs' is for robot 'u', not for 't'") for kind in ("assembly", "harness")]
+    + [(tool, {"robot_id": "t", **more, name: -5},
+        f"{name} must be a finite number, zero or more, got -5") for tool, more, name in AMOUNTS]
 )
 # Enough of a record for these: a pose or a target is refused before anything is computed.
 BARE = '{"robot_id": "t", "base_link": "base"}'
+THEIRS = {"assemblies": '{"assembly_id": "theirs", "robot_id": "u"}',
+          "harnesses": '{"harness_id": "theirs", "robot_id": "u"}'}
 
 
 @contextlib.contextmanager
-def _only_robot(server, record: str):
-    """`server` with this text as its one robot record."""
+def _only_robot(server, record: str, **others: str):
+    """`server` with this text as its one robot record. `others` are the records it
+    finds besides, one for each folder of `data/` that is named."""
     with tempfile.TemporaryDirectory() as folder:
-        robots = Path(folder) / "data" / "robots"
-        robots.mkdir(parents=True)
-        (robots / "t.json").write_text(record, encoding="utf-8")
-        original, server.ROOT = server.ROOT, Path(folder)
+        for directory, text in {"robots": record, **others}.items():
+            path = Path(folder) / "data" / directory / "t.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(text, encoding="utf-8")
+        # The server reads robots itself and leaves assemblies and harnesses to `manifest`.
+        original = server.ROOT, server.manifest_lib.ROOT
+        server.ROOT = server.manifest_lib.ROOT = Path(folder)
         try:
             yield
         finally:
-            server.ROOT = original
+            server.ROOT, server.manifest_lib.ROOT = original
 
 
 def _ask(server, method: str, *args):
@@ -226,7 +243,7 @@ def _ask(server, method: str, *args):
 def test_every_refusal_is_raised_as_a_tool_error():
     """The next test cannot tell on SDK 2.0, which passes on any exception's text."""
     server = load()
-    with _only_robot(server, BARE):
+    with _only_robot(server, BARE, **THEIRS):
         for tool, arguments, _ in REFUSED:
             try:
                 getattr(server, tool)(**arguments)
@@ -238,7 +255,7 @@ def test_every_refusal_is_raised_as_a_tool_error():
 def test_every_refusal_reaches_the_caller_with_its_reason():
     server = load()
     unread = []
-    with _only_robot(server, BARE):
+    with _only_robot(server, BARE, **THEIRS):
         for tool, arguments, reason in REFUSED:
             answer = _ask(server, "call_tool", tool, arguments)
             text = answer.content[0].text
@@ -252,6 +269,23 @@ def test_every_tool_that_takes_an_input_is_made_to_refuse():
     takes_input = {tool.name for tool in _ask(server, "list_tools").tools
                    if inspect.signature(getattr(server, tool.name)).parameters}
     assert {tool for tool, _, _ in REFUSED} == takes_input
+
+
+def test_an_amount_that_is_not_finite_is_refused():
+    """JSON has no such number, so none can stand in the list above. But the SDK reads the
+    word "inf" as one, and an infinite tolerance made every point `reachable`."""
+    server = load()
+    with _only_robot(server, BARE):
+        for tool, more, name in AMOUNTS:
+            if name == "samples":       # a whole number, which is always finite
+                continue
+            for amount in (math.inf, -math.inf, math.nan):
+                try:
+                    getattr(server, tool)("t", **more, **{name: amount})
+                except server.ToolError as exc:
+                    assert f"{name} must be a finite number" in str(exc)
+                    continue
+                raise AssertionError(f"{tool} answered with {name} = {amount}")
 
 
 def test_a_damaged_record_is_a_fault_not_a_refusal():
@@ -294,6 +328,45 @@ def test_fk_answers_only_from_numbers_with_a_source():
         verdict = ask(joint, "TODO(source)")
         assert (verdict["verdict"], verdict["missing"]) == ("incomplete", missing)
         assert "tool_mm" not in verdict
+
+
+def test_a_project_is_emitted_only_from_sizes_with_a_source():
+    """ADR-0028. The command line held to it, and this server emitted the placeholder as
+    a part to make: a size nobody has measured, on its way to a machine."""
+    server = load()
+
+    def ask(citation):
+        record = {"robot_id": "t", "base_link": "base",
+                  "links": [{"link_id": "base", "source": {"citation": citation},
+                             "make": {"size_mm": {"x": 1, "y": 2, "z": 3},
+                                      "material": "petg"}}],
+                  "policy": {"categories": ["none"], "taxonomy_version": "v0.1"}}
+        with _only_robot(server, json.dumps(record)):
+            return server.bill_of_parts("t", as_project=True)
+
+    assert ask("test fixture")["verdict"] == "emitted"
+    answer = ask("TODO(source)")
+    assert answer["verdict"] == "refused" and "link 'base'" in answer["detail"]
+    assert "openbuildcore_project" not in answer
+    assert answer["manifest"]["make"], "the plain bill of parts is ungated"
+
+
+def test_validate_reports_a_joint_whose_actuator_has_no_record():
+    """Its description promises the references between files, and only the command line
+    followed this one."""
+    server = load()
+    cited = {"source": {"citation": "test fixture"}}
+    robot = {"schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base", **cited,
+             "links": [{"link_id": "base", "part_id": "m/x", **cited},
+                       {"link_id": "l1", "part_id": "m/x", **cited}],
+             "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base", "child": "l1",
+                         "axis": {"z": 1}, "limits": None, "actuator_id": "a", **cited}]}
+    actuator = {"schema_version": 0, "actuator_id": "a", "type": "hobby-servo", **cited}
+    with _only_robot(server, json.dumps(robot)):
+        assert server.validate()["failures"] == [
+            "t joint 'j1': actuator_id 'a' is not in data/actuators/"]
+    with _only_robot(server, json.dumps(robot), actuators=json.dumps(actuator)):
+        assert server.validate()["valid"]
 
 
 if __name__ == "__main__":
