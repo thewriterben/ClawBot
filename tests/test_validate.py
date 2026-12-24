@@ -13,10 +13,13 @@ Runs under pytest, or standalone:
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import validate  # noqa: E402
@@ -663,6 +666,29 @@ def test_there_is_no_typical_field_to_collapse_a_range_into():
     props = schema["$defs"]["torqueRange"]["properties"]
     assert "typical" not in props
     assert schema["$defs"]["torqueRange"]["additionalProperties"] is False
+
+
+# ------------------------------------------------- references from one file to another
+
+def test_a_joint_whose_actuator_has_no_record_is_refused():
+    """No single file shows this, so the test runs the program on a whole `data/`."""
+    def check(**records) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as data:
+            for directory, doc in records.items():
+                (Path(data) / directory).mkdir()
+                (Path(data) / directory / "fixture.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+            with (mock.patch.object(sys, "argv", ["validate.py", "--data", data]),
+                  contextlib.redirect_stdout(io.StringIO()) as said):
+                return validate.main(), said.getvalue()
+
+    doc = robot()
+    doc["joints"][0]["actuator_id"] = "a"
+    code, said = check(robots=doc)
+    assert code == 1
+    assert "FAIL fixture joint 'j1': actuator_id 'a' is not in data/actuators/" in said
+    code, said = check(robots=doc, actuators=actuator())
+    assert code == 0 and "all valid" in said
 
 
 if __name__ == "__main__":

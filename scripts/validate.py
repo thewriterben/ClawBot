@@ -746,25 +746,26 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
                 check_rad(report, rwhere, f"travel_limit.{f}", tl.get(f))
 
 
-# ----------------------------------------------------------------------------- main
+# ----------------------------------------------------------------------------- data
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=ROOT / "data")
-    args = parser.parse_args()
+def check_data(data: Path, report: Report) -> dict[str, int]:
+    """Every record under `data`, and the references between them. Returns how many
+    records of each kind there were.
 
-    report = Report()
+    The command line and the MCP server both ask here, so neither can call a
+    record valid that the other one faults.
+    """
     robots: dict[str, dict] = {}
     counts = {}
 
-    robot_files = sorted((args.data / "robots").glob("*.json"))
+    robot_files = sorted((data / "robots").glob("*.json"))
     for path in robot_files:
         model = check_robot(path, report)
         if model:
             robots[model["robot"].get("robot_id")] = model
     counts["robot"] = len(robot_files)
 
-    actuator_files = sorted((args.data / "actuators").glob("*.json"))
+    actuator_files = sorted((data / "actuators").glob("*.json"))
     actuator_ids = {a for p in actuator_files if (a := check_actuator(p, report))}
     counts["actuator"] = len(actuator_files)
 
@@ -780,10 +781,22 @@ def main() -> int:
         ("assemblies", "assembly", check_assembly),
         ("harnesses", "harness", check_harness),
     ):
-        files = sorted((args.data / directory).glob("*.json"))
+        files = sorted((data / directory).glob("*.json"))
         for path in files:
             checker(path, report, robots)
         counts[label] = len(files)
+    return counts
+
+
+# ----------------------------------------------------------------------------- main
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=ROOT / "data")
+    args = parser.parse_args()
+
+    report = Report()
+    counts = check_data(args.data, report)
 
     for failure in report.failures:
         print(f"FAIL {failure}")

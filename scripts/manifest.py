@@ -59,6 +59,22 @@ def placeholder_refusals(robot: dict) -> list[str]:
     return [validate.placeholder_detail(found)] if found else []
 
 
+def check_same_robot(robot: dict, assembly: dict | None, harness: dict | None) -> None:
+    """Raise ValueError when either record was written for another robot.
+
+    Both store the robot they are for. Unchecked, another robot's fasteners and
+    controller join this list and look exactly like its own parts.
+    """
+    rid = robot.get("robot_id")
+    foreign = [
+        f"{kind} {record.get(f'{kind}_id')!r} is for robot {record.get('robot_id')!r}"
+        for kind, record in (("assembly", assembly), ("harness", harness))
+        if record and record.get("robot_id") != rid
+    ]
+    if foreign:
+        raise ValueError(f"{' and '.join(foreign)}, not for {rid!r}")
+
+
 def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> dict:
     parts: dict[str, int] = defaultdict(int)
     makes: dict[tuple, dict] = {}
@@ -143,8 +159,12 @@ REFUSED_NETWORK_WIDE = {
 }
 
 
-class PolicyRefusal(Exception):
+class ProjectRefusal(Exception):
     """Raised at the output boundary, never during a derivation."""
+
+
+class PolicyRefusal(ProjectRefusal):
+    """The declaration is missing, or names a category no node can accept."""
 
 
 def check_policy(robot: dict) -> list[str]:
@@ -234,6 +254,29 @@ def as_project(robot: dict, manifest: dict) -> dict:
     return project
 
 
+def check_project(robot: dict) -> list[str]:
+    """Every gate on the fabrication-bound path. Returns advisory notes, or raises.
+
+    ADR-0028: this document routes to a machine. A `make` requirement whose size_mm
+    is a placeholder is a part somebody prints, so this path refuses where `render`
+    only warns - the same distinction ADR-0019 draws about emitting a
+    fabrication-bound document the record does not support.
+
+    A record that fails both gates hears of both at once. Otherwise the second reason
+    would wait until every size had been measured.
+
+    The command line and the MCP server both ask here, so neither can miss a gate.
+    """
+    reasons = placeholder_refusals(robot)
+    try:
+        notes = check_policy(robot)
+    except PolicyRefusal as exc:
+        reasons.append(str(exc))
+    if reasons:
+        raise ProjectRefusal("\n\n  ".join(reasons))
+    return notes
+
+
 def render(manifest: dict, robot: dict) -> str:
     out = [f"Bill of parts for {manifest['robot_id']}", ""]
 
@@ -317,21 +360,18 @@ def main() -> int:
         print(f"no harness '{args.harness}' in data/harnesses/", file=sys.stderr)
         return 1
 
+    try:
+        check_same_robot(robot, assembly, harness)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
     manifest = build_manifest(robot, assembly, harness)
 
     if args.as_project:
-        # ADR-0028. This document routes to a machine. A `make` requirement whose
-        # size_mm is a placeholder is a part somebody prints, so this path refuses
-        # where `render` only warns - the same distinction ADR-0019 draws about
-        # emitting a fabrication-bound document the record does not support.
-        placeheld = placeholder_refusals(robot)
-        if placeheld:
-            print(f"REFUSED: cannot emit an OpenBuildCore project for "
-                  f"'{args.robot_id}'.\n\n  {placeheld[0]}", file=sys.stderr)
-            return 1
         try:
-            notes = check_policy(robot)
-        except PolicyRefusal as exc:
+            notes = check_project(robot)
+        except ProjectRefusal as exc:
             print(f"REFUSED: cannot emit an OpenBuildCore project for "
                   f"'{args.robot_id}'.\n\n  {exc}", file=sys.stderr)
             return 1

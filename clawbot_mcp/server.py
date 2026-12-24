@@ -109,6 +109,14 @@ def _target(target_mm: str) -> tuple:
         raise ToolError(f"target_mm {exc}") from exc
 
 
+def _check_amounts(**amounts: float) -> None:
+    for name, value in amounts.items():
+        try:
+            kin.check_amount(value)
+        except ValueError as exc:
+            raise ToolError(f"{name} {exc}") from exc
+
+
 def _named(directory: str, entry_id: str, key: str) -> dict | None:
     """The record that was named, or None when none was."""
     if not entry_id:
@@ -194,6 +202,7 @@ def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
     "unreachable" (ADR-0013)."""
     samples, clamped = _clamp_samples(samples)
     target = _target(target_mm) if target_mm else None
+    _check_amounts(tolerance_mm=tolerance_mm, samples=samples)
     verdict = kin.reach_verdict(_robot(robot_id), target, tolerance_mm, samples, seed)
     return dict(verdict, clamped=clamped) if clamped else verdict
 
@@ -207,6 +216,7 @@ def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
     acceleration are not modelled, so real capacity is lower (ADR-0004). The
     `bound` field says so and must not be dropped when summarising."""
     robot = _robot(robot_id)
+    _check_amounts(payload_g=payload_g)
     return kin.hold_verdict(robot, _pose(robot, pose_json), payload_g)
 
 
@@ -225,6 +235,7 @@ def can_it(robot_id: str, target_mm: str, payload_g: float = 0.0,
     estimate and no trials were run; rank on `margin_nm`, which has units."""
     samples, clamped = _clamp_samples(samples)
     target = _target(target_mm)
+    _check_amounts(payload_g=payload_g, tolerance_mm=tolerance_mm, samples=samples)
     verdict = aff_lib.affordance(_robot(robot_id), target, payload_g,
                                  tolerance_mm, samples, seed)
     return dict(verdict, clamped=clamped) if clamped else verdict
@@ -242,19 +253,26 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
 
     `as_project=True` is the fabrication-bound path and is **gated on a PD-5 policy
     declaration** (ADR-0019). An undeclared record refuses, because emitting it
-    would make the `none` declaration on the author's behalf at the far end. The
-    plain bill of parts is ungated."""
+    would make the `none` declaration on the author's behalf at the far end. A link
+    or a joint that cites `TODO(source)` refuses as well, because somebody would
+    print the placeholder (ADR-0028). The plain bill of parts is ungated.
+
+    An assembly or a harness has to be recorded for this robot."""
     robot = _robot(robot_id)
     assembly = _named("assemblies", assembly_id, "assembly_id")
     harness = _named("harnesses", harness_id, "harness_id")
+    try:
+        manifest_lib.check_same_robot(robot, assembly, harness)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
     built = manifest_lib.build_manifest(robot, assembly, harness)
     if not as_project:
         return built
     try:
-        notes = manifest_lib.check_policy(robot)
-    except manifest_lib.PolicyRefusal as exc:
+        notes = manifest_lib.check_project(robot)
+    except manifest_lib.ProjectRefusal as exc:
         return {"verdict": "refused", "manifest": built, "detail": str(exc),
-                "note": ("the plain bill of parts is in `manifest` and is unaffected; "
+                "note": ("the plain bill of parts is in `manifest` and is ungated; "
                          "what is refused is the fabrication-bound document")}
     return {
         "verdict": "emitted",
@@ -297,17 +315,7 @@ def validate() -> dict:
     filling in a joint limit is the precise failure this repo exists to prevent
     (ADR-0016)."""
     report = validate_lib.Report()
-    robots = {}
-    for path in sorted((ROOT / "data" / "robots").glob("*.json")):
-        model = validate_lib.check_robot(path, report)
-        if model:
-            robots[model["robot"].get("robot_id")] = model
-    for path in sorted((ROOT / "data" / "actuators").glob("*.json")):
-        validate_lib.check_actuator(path, report)
-    for directory, checker in (("assemblies", validate_lib.check_assembly),
-                               ("harnesses", validate_lib.check_harness)):
-        for path in sorted((ROOT / "data" / directory).glob("*.json")):
-            checker(path, report, robots)
+    validate_lib.check_data(ROOT / "data", report)
     return {
         "valid": not report.failures,
         "failures": report.failures,

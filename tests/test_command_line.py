@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""What `kinematics.py` and `affordance.py` say to a question they cannot use.
+"""What the programs a person asks say to a question they cannot use.
 
-A target with two numbers, or a pose for a joint that is not there, was once answered
-as if nothing were wrong, and nobody could see that from the answer. So these tests
-start the real programs and read what a person would: the exit code, the answer, and
-the reason when there is no answer.
+A target with two numbers, a pose for a joint that is not there, or the assembly of
+another robot was once answered as if nothing were wrong, and nobody could see that
+from the answer. So these tests start the real programs and read what a person would:
+the exit code, the answer, and the reason when there is no answer.
 
 The robot is one 100 mm arm that turns about z, from x round to y. Its tool never
 leaves z = 0, and every answer below can be worked out by hand.
@@ -39,14 +39,16 @@ def arm(attached_to="l1") -> dict:
     }
 
 
-def ask(robot: dict, script: str, *args: str) -> subprocess.CompletedProcess:
-    """Start a copy of the script that finds this robot and no other in its `data/`."""
+def ask(robot: dict, script: str, *args: str, **others: dict) -> subprocess.CompletedProcess:
+    """Start a copy of the script that finds this robot and no other in its `data/`.
+    `others` are the records it finds besides, one for each folder that is named."""
     with tempfile.TemporaryDirectory() as folder:
         shutil.copytree(ROOT / "scripts", Path(folder) / "scripts",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        robots = Path(folder) / "data" / "robots"
-        robots.mkdir(parents=True)
-        (robots / "t.json").write_text(json.dumps(robot), encoding="utf-8")
+        for directory, record in {"robots": robot, **others}.items():
+            path = Path(folder) / "data" / directory / "t.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(record), encoding="utf-8")
         return subprocess.run([sys.executable, str(Path(folder) / "scripts" / script), *args],
                               capture_output=True, text=True)
 
@@ -73,6 +75,49 @@ def test_a_pose_this_robot_cannot_be_put_in_is_refused():
                 ("j1", "--pose is not numbers in the form j1=0.5,j2=-0.2: 'j1'")):
             answer = ask(arm(), "kinematics.py", command, "t", f"--pose={pose}")
             assert refused(answer, reason), (command, answer)
+
+
+def test_an_amount_that_is_not_finite_or_is_below_zero_is_refused():
+    """An infinite tolerance made a point 5 m away `reachable`, and a load of -5 g was
+    held."""
+    for command, flags in (
+            (("kinematics.py", "reach", "t"), ("--tolerance", "--samples")),
+            (("kinematics.py", "hold", "t"), ("--payload-g",)),
+            (("affordance.py", "t", "--target=0,100,0"),
+             ("--payload-g", "--tolerance", "--samples"))):
+        for flag in flags:
+            # --samples is a whole number, so argparse has already stopped the other two.
+            for amount in ("-5",) if flag == "--samples" else ("-5", "inf", "nan"):
+                answer = ask(arm(), *command, f"{flag}={amount}")
+                assert refused(answer, f"{flag} must be a finite number, zero or more, "
+                                       f"got {amount}"), (command, flag, answer)
+
+
+def test_a_parts_list_takes_no_parts_from_another_robot():
+    def records(robot_id: str) -> dict:
+        return {"assemblies": {"assembly_id": "a", "robot_id": robot_id, "steps": [
+                    {"step_id": "s1", "fasteners": [{"part_id": "m/screw", "qty": 2}]}]},
+                "harnesses": {"harness_id": "h", "robot_id": robot_id}}
+
+    for flag, reason in (("--assembly=a", "assembly 'a' is for robot 'u', not for 't'"),
+                         ("--harness=h", "harness 'h' is for robot 'u', not for 't'")):
+        answer = ask(arm(), "manifest.py", "t", flag, **records("u"))
+        assert refused(answer, reason), answer
+    answer = ask(arm(), "manifest.py", "t", "--assembly=a", "--harness=h", "--json",
+                 **records("t"))
+    assert (answer.returncode, answer.stderr) == (0, ""), answer
+    assert json.loads(answer.stdout)["buy"] == [{"part_id": "m/screw", "qty": 2}]
+
+
+def test_a_project_is_not_written_from_a_size_without_a_source():
+    """ADR-0028. The reason names every such size, so it takes more than one line."""
+    robot = {**arm(), "policy": {"categories": ["none"], "taxonomy_version": "v0.1"}}
+    answer = ask(robot, "manifest.py", "t", "--as-project")
+    assert answer.returncode == 0 and json.loads(answer.stdout), answer
+    robot["links"][0]["source"] = {"citation": "TODO(source)"}
+    answer = ask(robot, "manifest.py", "t", "--as-project")
+    assert (answer.returncode, answer.stdout) == (1, ""), answer
+    assert "link 'base'" in answer.stderr
 
 
 def test_a_tool_on_a_missing_link_is_incomplete_and_not_a_crash():

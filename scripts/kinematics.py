@@ -639,7 +639,24 @@ def check_pose(robot: dict, pose: dict) -> None:
                          f"does not have")
 
 
+def check_amount(value: float) -> None:
+    """A tolerance, a payload or a number of samples: finite, and zero or more."""
+    # The same upper bound as in check_pose. NaN fails it too, being neither above nor
+    # below anything.
+    if not 0 <= value <= sys.float_info.max:
+        raise ValueError(f"must be a finite number, zero or more, got {value}")
+
+
 # ----------------------------------------------------------------------------- cli
+
+def check_flags(amounts: dict) -> None:
+    """Each flag's value through check_amount, with the flag's name in the refusal."""
+    for flag, value in amounts.items():
+        try:
+            check_amount(value)
+        except ValueError as exc:
+            raise SystemExit(f"{flag} {exc}") from exc
+
 
 def parse_pose(robot: dict, text: str) -> dict:
     pose = {}
@@ -690,10 +707,12 @@ def main() -> int:
             target = None if args.target is None else parse_target(args.target)
         except ValueError as exc:
             raise SystemExit(f"--target {exc}") from exc
+        check_flags({"--tolerance": args.tolerance, "--samples": args.samples})
         verdict = reach_verdict(robot, target, args.tolerance, args.samples, args.seed)
         print(json.dumps(verdict, indent=2))
         return 0 if verdict["verdict"] in ("reachable", "sampled") else 1
 
+    check_flags({"--payload-g": args.payload_g})
     verdict = hold_verdict(robot, parse_pose(robot, args.pose), args.payload_g)
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["verdict"] == "holds" else 1
