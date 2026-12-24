@@ -86,7 +86,7 @@ def _robot(robot_id: str) -> dict:
     raise ToolError(f"no robot '{robot_id}' in data/robots/")
 
 
-def _pose(pose_json: str) -> dict:
+def _pose(robot: dict, pose_json: str) -> dict:
     if not pose_json:
         return {}
     try:
@@ -95,20 +95,28 @@ def _pose(pose_json: str) -> dict:
         raise ToolError(f"pose_json cannot be read as JSON: {exc}") from exc
     if not isinstance(pose, dict):
         raise ToolError(f"pose_json must map joint_id to a number, got {json.dumps(pose)}")
-    for joint_id, value in pose.items():
-        # The bound turns away infinity (which is how Python reads 1e999), NaN, and an
-        # integer too large for a float. No joint sits at any of them.
-        if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
-            raise ToolError(f"pose_json must map joint_id to a finite number, "
-                            f"got {json.dumps(value)} for '{joint_id}'")
+    try:
+        kin.check_pose(robot, pose)
+    except ValueError as exc:
+        raise ToolError(f"pose_json {exc}") from exc
     return pose
 
 
 def _target(target_mm: str) -> tuple:
     try:
-        return tuple(float(c) for c in target_mm.split(","))
+        return kin.parse_target(target_mm)
     except ValueError as exc:
-        raise ToolError(f"target_mm is not numbers in the form X,Y,Z: {exc}") from exc
+        raise ToolError(f"target_mm {exc}") from exc
+
+
+def _named(directory: str, entry_id: str, key: str) -> dict | None:
+    """The record that was named, or None when none was."""
+    if not entry_id:
+        return None
+    record = manifest_lib.load(directory, entry_id, key)
+    if record is None:
+        raise ToolError(f"no {key.removesuffix('_id')} '{entry_id}' in data/{directory}/")
+    return record
 
 
 @server.tool()
@@ -171,18 +179,7 @@ def forward_kinematics(robot_id: str, pose_json: str = "") -> dict:
     millimetres for prismatic. Omitted joints are zero. All positions are
     relative to `base_link` and are never a world claim (ADR-0009)."""
     robot = _robot(robot_id)
-    try:
-        frames = kin.forward_kinematics(robot, _pose(pose_json))
-        tool_mat, _ = kin.tool_matrix(robot, frames)
-    except kin.Incomplete as exc:
-        return {"verdict": "incomplete", "missing": exc.missing, "detail": exc.detail}
-    return {
-        "relative_to": robot["base_link"],
-        "tool_offset": kin.tool_offset_description(robot),
-        "links_mm": {lid: [round(c, 4) for c in kin.position(m)]
-                     for lid, m in sorted(frames.items())},
-        "tool_mm": [round(c, 4) for c in kin.position(tool_mat)],
-    }
+    return kin.fk_verdict(robot, _pose(robot, pose_json))
 
 
 @server.tool()
@@ -209,7 +206,8 @@ def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
     The result is a **static upper bound**: efficiency, friction, backlash and
     acceleration are not modelled, so real capacity is lower (ADR-0004). The
     `bound` field says so and must not be dropped when summarising."""
-    return kin.hold_verdict(_robot(robot_id), _pose(pose_json), payload_g)
+    robot = _robot(robot_id)
+    return kin.hold_verdict(robot, _pose(robot, pose_json), payload_g)
 
 
 @server.tool()
@@ -247,10 +245,8 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
     would make the `none` declaration on the author's behalf at the far end. The
     plain bill of parts is ungated."""
     robot = _robot(robot_id)
-    assembly = manifest_lib.load("assemblies", assembly_id, "assembly_id") \
-        if assembly_id else None
-    harness = manifest_lib.load("harnesses", harness_id, "harness_id") \
-        if harness_id else None
+    assembly = _named("assemblies", assembly_id, "assembly_id")
+    harness = _named("harnesses", harness_id, "harness_id")
     built = manifest_lib.build_manifest(robot, assembly, harness)
     if not as_project:
         return built

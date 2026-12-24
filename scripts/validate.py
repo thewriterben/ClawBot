@@ -225,6 +225,11 @@ def check_robot(path: Path, report: Report) -> dict | None:
     if base not in links:
         report.fail(where, f"base_link '{base}' is not a declared link")
 
+    # Left out, it is the leaf link (schema). Named, it has to be there.
+    attached = (robot.get("tool") or {}).get("attached_to")
+    if attached is not None and attached not in links:
+        report.fail(where, f"tool.attached_to '{attached}' is not a declared link")
+
     # ---- joints
     joints: dict[str, dict] = {}
     children: dict[str, str] = {}     # child link -> joint that parents it

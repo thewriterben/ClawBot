@@ -103,6 +103,22 @@ def test_mimic_joint_follows_and_is_not_free():
     close(tool_at(robot, {"j1": math.pi / 2}), (0, 100, 0))
 
 
+def test_a_point_short_of_an_axis_has_no_distance():
+    """It once had one. The axis that was left out was not compared, so a target of two
+    numbers counted as reached by every sample above it and below it."""
+    assert kin.distance((0, 0, 0), (2, 3, 6)) == 7
+    for point in ((2,), (2, 3), (2, 3, 6, 0)):
+        try:
+            kin.distance((0, 0, 0), point)
+        except ValueError:
+            continue
+        raise AssertionError(f"{point} is not a point in space, and it got a distance")
+
+
+def test_a_target_is_read_as_millimetres_in_the_order_x_y_z():
+    assert kin.parse_target("100, -20.5,3e1") == (100, -20.5, 30)
+
+
 # ------------------------------------------------------ ADR-0003: incomplete answers
 
 def test_unknown_limits_make_reach_incomplete_and_name_the_joint():

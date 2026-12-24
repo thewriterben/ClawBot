@@ -170,7 +170,10 @@ def main() -> int:
     args = parser.parse_args()
 
     robot = kin.load_robot(args.robot_id)
-    target = tuple(float(c) for c in args.target.split(","))
+    try:
+        target = kin.parse_target(args.target)
+    except ValueError as exc:
+        raise SystemExit(f"--target {exc}") from exc
     verdict = affordance(robot, target, args.payload_g, args.tolerance,
                          args.samples, args.seed)
     print(json.dumps(verdict, indent=2))

@@ -95,10 +95,10 @@ jobs:
         # hidden inside a green tick.
         run: python -m pytest tests/ -q -rs
 
-      # Three of these are `compile_fail` doctests, which is the only way to
+      # Five of these are `compile_fail` doctests, which is the only way to
       # assert a guarantee that lives in the type system: passing Degrees where
       # Radians is required must not compile, and neither must converting a
-      # StallTorque into a ContinuousTorque (ADR-0017).
+      # stall or holding figure into a continuous one (ADR-0017, 0023, 0025).
       - name: Rust binding tests
         working-directory: ClawBot/bindings/rust
         run: cargo test
