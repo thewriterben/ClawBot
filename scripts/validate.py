@@ -177,10 +177,11 @@ def check_robot(path: Path, report: Report) -> dict | None:
         report.fail(where, f"invalid JSON: {exc}")
         return None
 
-    for field in ("schema_version", "robot_id", "kind", "base_link", "links", "joints"):
-        if field not in robot:
-            report.fail(where, f"missing required field '{field}'")
-    if report.failures:
+    missing = [field for field in ("schema_version", "robot_id", "kind", "base_link",
+                                   "links", "joints") if field not in robot]
+    for field in missing:
+        report.fail(where, f"missing required field '{field}'")
+    if missing:       # this record's own; the report also holds the ones before it
         return None
 
     check_source(report, where, "robot", robot.get("source"))
@@ -643,7 +644,8 @@ def check_assembly(path: Path, report: Report, robots: dict) -> None:
     check_source(report, where, "assembly", asm.get("source"))
     model = robots.get(asm.get("robot_id"))
     if asm.get("robot_id") and model is None:
-        report.warn(where, f"robot_id '{asm.get('robot_id')}' is not in data/robots/")
+        report.warn(where, f"robot_id '{asm.get('robot_id')}' has no complete record in "
+                           f"data/robots/, so this file was not checked against it")
 
     steps = {s.get("step_id"): s for s in asm.get("steps", [])}
     for sid, step in steps.items():
@@ -702,7 +704,8 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
     check_source(report, where, "harness", h.get("source"))
     model = robots.get(h.get("robot_id"))
     if h.get("robot_id") and model is None:
-        report.warn(where, f"robot_id '{h.get('robot_id')}' is not in data/robots/")
+        report.warn(where, f"robot_id '{h.get('robot_id')}' has no complete record in "
+                           f"data/robots/, so this file was not checked against it")
 
     seen_addr: dict[tuple, str] = {}
     driven: set[str] = set()
@@ -760,9 +763,16 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
 
     robot_files = sorted((data / "robots").glob("*.json"))
     for path in robot_files:
-        model = check_robot(path, report)
-        if model:
-            robots[model["robot"].get("robot_id")] = model
+        try:
+            model = check_robot(path, report)
+            if model:
+                robots[model["robot"].get("robot_id")] = model
+        except (AttributeError, TypeError) as exc:
+            # The schema describes the types, and nothing here looks for a wrong one. It
+            # ends the check of this record, and must not end that of the others.
+            report.fail(path.name, f"the check of this record stopped at a value of the "
+                                   f"wrong type ({exc}); schema/robot.schema.json has "
+                                   f"the types")
     counts["robot"] = len(robot_files)
 
     actuator_files = sorted((data / "actuators").glob("*.json"))
@@ -773,7 +783,7 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
     for rid, model in robots.items():
         for jid, joint in model["joints"].items():
             aid = joint.get("actuator_id")
-            if aid and aid not in actuator_ids:
+            if aid and (not isinstance(aid, str) or aid not in actuator_ids):
                 report.fail(f"{rid} joint '{jid}'",
                             f"actuator_id '{aid}' is not in data/actuators/")
 

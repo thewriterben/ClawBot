@@ -29,6 +29,10 @@ So those links are reported separately, with the hash, and the answer is: run
 OBC's `can-print --from-sidecar` against that artifact's provenance record. That
 is the stronger check anyway, because it judges the geometry rather than the
 intent (OBC ADR-0006, ODC ADR-0010).
+
+A size that is still a `TODO(source)` placeholder is marked `size_is_placeholder`.
+That field is ClawBot's own and not OBC's vocabulary. No emitted project carries
+it, because `--as-project` refuses such a record (ADR-0028).
 """
 from __future__ import annotations
 
@@ -81,10 +85,10 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
     provenance: list[dict] = []
     uncatalogued: dict[str, int] = defaultdict(int)
 
-    def add_make(name: str, spec: dict) -> None:
+    def add_make(name: str, spec: dict, size_is_placeholder: bool) -> None:
         size = spec["size_mm"]
         key = (name, size["x"], size["y"], size["z"], spec["material"],
-               spec.get("min_feature_mm"))
+               spec.get("min_feature_mm"), size_is_placeholder)
         if key in makes:
             makes[key]["qty"] += 1
             return
@@ -92,6 +96,8 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
                  "material": spec["material"], "qty": 1}
         if spec.get("min_feature_mm") is not None:
             entry["min_feature_mm"] = spec["min_feature_mm"]
+        if size_is_placeholder:
+            entry["size_is_placeholder"] = True
         makes[key] = entry
 
     for link in robot.get("links", []):
@@ -99,7 +105,9 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
         if link.get("part_id"):
             parts[link["part_id"]] += 1
         elif link.get("make"):
-            add_make(lid, link["make"])
+            # The size is copied and its citation stays in the record, so the list
+            # has to say when there is none yet.
+            add_make(lid, link["make"], validate.cites_placeholder(link.get("source")))
         elif link.get("provenance_ref"):
             provenance.append({
                 "link_id": lid,
@@ -134,13 +142,19 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
     if harness and (harness.get("controller") or {}).get("part_id"):
         parts[harness["controller"]["part_id"]] += 1
 
-    return {
+    manifest = {
         "robot_id": robot.get("robot_id"),
         "buy": [{"part_id": pid, "qty": q} for pid, q in sorted(parts.items())],
         "make": sorted(makes.values(), key=lambda m: m["make"]),
         "designed": provenance,
         "uncatalogued": [{"what": k, "qty": q} for k, q in sorted(uncatalogued.items())],
     }
+    placeheld = placeholder_refusals(robot)
+    if placeheld:
+        manifest["warnings"] = [
+            f"this bill of parts is not printable, and a project from it is refused: "
+            f"the record {detail}" for detail in placeheld]
+    return manifest
 
 
 # A DATED COPY of Project BINGO's default stances, taken from

@@ -118,6 +118,10 @@ def test_a_project_is_not_written_from_a_size_without_a_source():
     answer = ask(robot, "manifest.py", "t", "--as-project")
     assert (answer.returncode, answer.stdout) == (1, ""), answer
     assert "link 'base'" in answer.stderr
+    # The list itself is not refused. It has to carry the reason along.
+    answer = ask(robot, "manifest.py", "t", "--json")
+    assert answer.returncode == 0, answer
+    assert "link 'base'" in json.loads(answer.stdout)["warnings"][0], answer
 
 
 def test_a_tool_on_a_missing_link_is_incomplete_and_not_a_crash():

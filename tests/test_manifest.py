@@ -299,6 +299,30 @@ def test_a_project_has_to_pass_both_gates():
     assert "regulated.medical" in manifest.check_project(declared("regulated.medical"))[0]
 
 
+def test_the_plain_list_says_which_size_is_still_a_placeholder():
+    """Neither gate holds this list back, and it gave a size nobody has measured like any
+    other. The size stays in it, because that is the state of the record."""
+    placeholder = {"citation": "TODO(source): measure it"}
+    for links, joint, marks, named in (
+            ([SRC], SRC, [None], None),
+            ([placeholder], SRC, [True], "link 'base'"),
+            ([SRC], placeholder, [None], "joint 'shoulder'"),
+            # `validate` faults two links under one id. Here the source of the one must
+            # still not pass for the source of the other.
+            ([SRC, placeholder], SRC, [None, True], "link 'base'")):
+        robot = fixture_robot()
+        robot["links"][:1] = [{**robot["links"][0], "source": source} for source in links]
+        robot["joints"][0]["source"] = joint
+        listed = manifest.build_manifest(robot, None, None)
+        assert [made.get("size_is_placeholder") for made in listed["make"]] == marks
+        assert all(made["size_mm"] == {"x": 80, "y": 80, "z": 20} for made in listed["make"])
+        if named is None:
+            assert "warnings" not in listed
+        else:
+            [warning] = listed["warnings"]
+            assert named in warning and "not printable" in warning
+
+
 # --------------------------------------------------- whose assembly and whose harness
 
 def test_a_record_of_another_robot_is_refused_and_both_robots_are_named():
