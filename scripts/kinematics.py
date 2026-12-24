@@ -456,12 +456,12 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     try:
         refuse_on_placeholder(robot, "joints", "links", "tool")
         frames = forward_kinematics(robot, pose)
+        tool_mat, _ = tool_matrix(robot, frames)
     except Incomplete as exc:
         return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
 
     links = {l["link_id"]: l for l in robot.get("links", [])}
     tool = robot.get("tool") or {}
-    tool_mat, _ = tool_matrix(robot, frames)
 
     # (link_id the mass rides on, position_mm, mass_g). The link matters: a mass
     # only loads the joints BELOW which it hangs.

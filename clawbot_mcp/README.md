@@ -45,6 +45,14 @@ That matters more over MCP than on a CLI, because a tool result is usually summa
 before a human reads it, and a stripped caveat is exactly what a summary drops. If you are
 building on this surface, carry the caveats through.
 
+## A refusal says why
+
+An input that cannot be used comes back as an error whose text says which one, and why: a
+`robot_id` with no record, a `pose_json` that is not JSON or not numbers, a `target_mm` that is
+not numbers. It is raised as a `ToolError`, because from SDK 2.1 on an ordinary exception counts
+as a crash: the caller reads only which tool failed, and the rest is in the server's log. A
+verdict of `incomplete` or `refused` is an answer, not an error.
+
 ## Sample counts are clamped, and the clamp is reported
 
 `reach` and `can_it` cap `samples` at 200,000. A large enough N is a denial of service against
