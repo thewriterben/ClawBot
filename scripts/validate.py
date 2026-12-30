@@ -136,17 +136,51 @@ class Report:
         self.warnings.append(f"{where}: {message}")
 
 
-def check_source(report: Report, where: str, what: str, source) -> None:
-    """Every physical claim carries a citation. TODO(source) counts and is reported."""
+def require_source(report: Report, where: str, what: str, source) -> None:
+    """Asked only where a record must have one. What it says, `check_sources` reads."""
     if source is None:
         report.fail(where, f"{what} has no source; a physical claim needs a citation")
-        return
-    citation = (source or {}).get("citation")
-    if not citation:
-        report.fail(where, f"{what} has a source with no citation")
-    elif citation.strip().startswith("TODO(source)"):
-        report.todo_sources += 1
-        report.warn(where, f"{what} cites TODO(source) — blocks downstream until replaced")
+
+
+# The lists whose entries have a name: what a message calls an entry, and where its name is.
+NAMED = {"links": ("link", "link_id"), "joints": ("joint", "joint_id"),
+         "steps": ("step", "step_id"), "channels": ("channel for", "joint_id"),
+         "routing": ("run", "run_id")}
+
+
+def sources(node: dict, name: str, path: str = ""):
+    """Every `source` in a record, however deep, each with a name for what cites it."""
+    for key, value in node.items():
+        if key == "source":
+            if value is not None:
+                yield name, value
+        elif isinstance(value, dict):
+            yield from sources(value, path + key, f"{path}{key}.")
+        elif isinstance(value, list):
+            word, name_field = NAMED.get(key, (None, None))
+            for i, entry in enumerate(value):
+                if isinstance(entry, dict):
+                    inner = f"{word} '{entry.get(name_field)}'" if word else f"{path}{key}[{i}]"
+                    yield from sources(entry, inner, inner + (" " if word else "."))
+
+
+def check_sources(report: Report, where: str, kind: str, record: dict) -> None:
+    """Every source in the record has a citation. TODO(source) counts and is reported.
+
+    This walks the record instead of asking place by place, because a placeholder that
+    nobody counts looks like a number that somebody has vouched for.
+    """
+    for what, source in sources(record, kind):
+        citation = (source.get("citation") or "") if isinstance(source, dict) else None
+        if not isinstance(citation, str):
+            report.fail(where, f"{what} has a source of the wrong type; "
+                               f"schema/{kind}.schema.json has the types")
+        elif not citation:
+            report.fail(where, f"{what} has a source with no citation")
+        elif cites_placeholder(source):
+            report.todo_sources += 1
+            report.warn(where, f"{what} cites TODO(source) — a placeholder, and no answer "
+                               f"may use it (ADR-0028)")
 
 
 def check_rad(report: Report, where: str, field: str, value) -> None:
@@ -192,7 +226,8 @@ def check_robot(path: Path, report: Report) -> dict | None:
     if missing:       # this record's own; the report also holds the ones before it
         return None
 
-    check_source(report, where, "robot", robot.get("source"))
+    require_source(report, where, "robot", robot.get("source"))
+    check_sources(report, where, "robot", robot)
 
     # ADR-0019: the author's declaration, never ClawBot's inference.
     policy = robot.get("policy")
@@ -271,7 +306,7 @@ def check_robot(path: Path, report: Report) -> dict | None:
         elif child:
             children[child] = jid
 
-        check_source(report, jwhere, "joint", joint.get("source"))
+        require_source(report, jwhere, "joint", joint.get("source"))
 
         # axis: required except fixed, and never the zero vector
         axis = joint.get("axis")
@@ -290,6 +325,15 @@ def check_robot(path: Path, report: Report) -> dict | None:
                     f"type '{jtype}' carries limits; its travel is bounded by an "
                     f"environment, which this repo does not model (ADR-0009)",
                 )
+            stops = [f for f in ("lower_rad", "upper_rad", "lower_mm", "upper_mm")
+                     if limits.get(f) is not None]
+            if jtype == "continuous" and stops:
+                report.fail(
+                    jwhere,
+                    f"type 'continuous' carries {', '.join(stops)}; it turns without "
+                    f"stops. A joint that turns between stops is 'revolute', and what a "
+                    f"cable allows goes in the harness record (ADR-0012)",
+                )
             for f in ("lower_rad", "upper_rad"):
                 check_rad(report, jwhere, f"limits.{f}", limits.get(f))
             lo, hi = limits.get("lower_rad"), limits.get("upper_rad")
@@ -298,7 +342,7 @@ def check_robot(path: Path, report: Report) -> dict | None:
             lo, hi = limits.get("lower_mm"), limits.get("upper_mm")
             if lo is not None and hi is not None and lo > hi:
                 report.fail(jwhere, f"limits.lower_mm ({lo}) exceeds upper_mm ({hi})")
-            check_source(report, jwhere, "joint limits", limits.get("source"))
+            require_source(report, jwhere, "joint limits", limits.get("source"))
         elif jtype in NEEDS_LIMITS_IN_URDF:
             # Not a failure. This is the honest state ADR-0003 exists to handle.
             report.warn(
@@ -329,6 +373,13 @@ def check_robot(path: Path, report: Report) -> dict | None:
             report.fail(jwhere, f"mimic names fixed joint '{target}', which never moves")
         if joint.get("type") == "fixed":
             report.fail(jwhere, "a fixed joint cannot mimic; it has no value to follow")
+        if mimic.get("multiplier") == 0:
+            report.warn(
+                jwhere,
+                f"mimic has multiplier 0, so this joint never moves, whatever '{target}' "
+                f"does, and nothing checks where it stands against its limits (ADR-0029). "
+                f"A joint that never moves is 'fixed'; a multiplier left out is 1",
+            )
 
     # mimic cycles
     for jid in joints:
@@ -340,8 +391,15 @@ def check_robot(path: Path, report: Report) -> dict | None:
                 break
             seen.add(cur)
 
-    # ---- the tree: every link reachable from base_link
+    # ---- the tree: nothing above base_link, and every link reachable from it
     if base in links:
+        if base in children:
+            report.fail(
+                where,
+                f"base_link '{base}' is the child of joint '{children[base]}': the joints "
+                f"lead back to it, which is a loop, not a tree (ADR-0008), or base_link "
+                f"names the wrong link",
+            )
         reached, frontier = {base}, [base]
         adjacency: dict[str, list[str]] = {}
         for joint in joints.values():
@@ -399,7 +457,8 @@ def check_actuator(path: Path, report: Report) -> str | None:
     for field in ("schema_version", "actuator_id", "type"):
         if field not in act:
             report.fail(where, f"missing required field '{field}'")
-    check_source(report, where, "actuator", act.get("source"))
+    require_source(report, where, "actuator", act.get("source"))
+    check_sources(report, where, "actuator", act)
 
     # Voltage-indexed arrays (ADR-0014). The voltage is the index, not an
     # annotation, so a duplicate or missing one makes the row unlookupable.
@@ -658,7 +717,8 @@ def check_assembly(path: Path, report: Report, robots: dict) -> None:
         report.fail(where, f"invalid JSON: {exc}")
         return
 
-    check_source(report, where, "assembly", asm.get("source"))
+    require_source(report, where, "assembly", asm.get("source"))
+    check_sources(report, where, "assembly", asm)
     model = robots.get(asm.get("robot_id"))
     if asm.get("robot_id") and model is None:
         report.warn(where, f"robot_id '{asm.get('robot_id')}' has no complete record in "
@@ -680,7 +740,7 @@ def check_assembly(path: Path, report: Report, robots: dict) -> None:
                 report.fail(swhere, "fastener needs exactly one of part_id or spec")
             torque = f.get("torque_nm")
             if torque:
-                check_source(report, swhere, "fastener torque", torque.get("source"))
+                require_source(report, swhere, "fastener torque", torque.get("source"))
             elif step.get("irreversible"):
                 report.warn(swhere, "irreversible step with an untorqued fastener — "
                                     "absent means UNKNOWN, not hand tight (ADR-0011)")
@@ -718,7 +778,8 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
         report.fail(where, f"invalid JSON: {exc}")
         return
 
-    check_source(report, where, "harness", h.get("source"))
+    require_source(report, where, "harness", h.get("source"))
+    check_sources(report, where, "harness", h)
     model = robots.get(h.get("robot_id"))
     if h.get("robot_id") and model is None:
         report.warn(where, f"robot_id '{h.get('robot_id')}' has no complete record in "
@@ -836,8 +897,8 @@ def main() -> int:
         f"{n} {k if n == 1 else plural[k]}" for k, n in counts.items())
     print(f"\nchecked {described}")
     if report.todo_sources:
-        print(f"{report.todo_sources} TODO(source) placeholder(s) — these block "
-              f"downstream answers until replaced, which is what they are for")
+        print(f"{report.todo_sources} TODO(source) placeholder(s) — no answer may use one "
+              f"until it is replaced, which is what they are for")
     if not any(counts.values()):
         print("nothing to check: data/ is empty on purpose until a real mechanism "
               "with real datasheets arrives (see data/robots/README.md)")

@@ -21,7 +21,8 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
 import validate  # noqa: E402
 
 SRC = {"citation": "test fixture"}
@@ -122,6 +123,18 @@ def test_two_parents_for_one_link_is_refused():
     assert refuses(run("robot", doc), "two parents is a loop")
 
 
+def test_a_base_with_a_joint_above_it_is_refused():
+    """No link has two parents here and every link can be reached, so the checks before and
+    after this one see nothing. A base_link that names the wrong link looks the same."""
+    doc = robot()
+    doc["joints"].append(dict(doc["joints"][0], joint_id="j2", parent="arm", child="base"))
+    report = run("robot", doc)
+    assert refuses(report, "base_link 'base' is the child of joint 'j2'")
+    assert len(report.failures) == 1
+    assert refuses(run("robot", robot(base_link="arm")),
+                   "base_link 'arm' is the child of joint 'j1'")
+
+
 def test_unreachable_link_is_refused():
     doc = robot()
     doc["links"].append({"link_id": "floating", "part_id": "mechanical/x", "source": SRC})
@@ -186,6 +199,24 @@ def test_coupled_gripper_is_valid():
     assert run("robot", doc).failures == []
 
 
+def test_a_follower_that_never_moves_is_a_finding():
+    """The schema allows a multiplier of 0, and the joint then stays at its offset. That
+    is a fixed joint in other words, which blocks nothing but should be looked at."""
+    def follower(**ratio):
+        doc = robot()
+        doc["links"].append({"link_id": "jaw", "part_id": "mechanical/jaw", "source": SRC})
+        doc["joints"].append({**doc["joints"][0], "joint_id": "j2",
+                              "parent": "arm", "child": "jaw",
+                              "mimic": {"joint": "j1", **ratio}})
+        return run("robot", doc)
+
+    still = follower(multiplier=0)
+    assert still.failures == []
+    assert warns(still, "joint 'j2': mimic has multiplier 0, so this joint never moves")
+    for ratio in ({}, {"multiplier": 1}, {"multiplier": -0.5}, {"offset": 0}):
+        assert not warns(follower(**ratio), "never moves"), ratio
+
+
 # ------------------------------------------------------- ADR-0006: link is one kind
 
 def test_link_with_two_kinds_is_refused():
@@ -217,6 +248,83 @@ def test_todo_source_passes_but_is_counted():
     assert report.todo_sources == 1
 
 
+def source_places(kind: str) -> list:
+    """Every place where a schema lets a record cite a source, as the path to it."""
+    schema = json.loads((ROOT / "schema" / f"{kind}.schema.json").read_text(encoding="utf-8"))
+
+    def walk(node, path):
+        if "$ref" in node:
+            node = schema["$defs"][node["$ref"].split("/")[-1]]
+        for name, child in node.get("properties", {}).items():
+            if name == "source":
+                yield path
+            else:
+                yield from walk(child, [*path, name])
+        if "items" in node:
+            yield from walk(node["items"], [*path, 0])
+
+    return list(walk(schema, []))
+
+
+def planted(node, path: list, source):
+    """A copy of a record with `source` at `path`; what is missing on the way is added."""
+    if not path:
+        return {**(node or {}), "source": source}
+    step, *rest = path
+    if step == 0:
+        first, *others = node or [None]
+        return [planted(first, rest, source), *others]
+    return {**(node or {}), step: planted((node or {}).get(step), rest, source)}
+
+
+def test_a_placeholder_is_counted_wherever_a_schema_allows_a_source():
+    """The check asked at seven places, and the schemas have more: a link's placeholder and
+    the tool's were not counted. The places come from the schemas, so that the next one
+    does not wait for somebody to think of it."""
+    records = {"robot": robot(), "actuator": actuator(),
+               "assembly": {"robot_id": "fixture", "source": SRC},
+               "harness": {"robot_id": "fixture", "source": SRC}}
+    for kind, record in records.items():
+        assert run(kind, record).todo_sources == 0
+        places = source_places(kind)
+        assert [] in places and len(places) > 1, f"no places found in the {kind} schema"
+        for path in places:
+            report = run(kind, planted(record, path, {"citation": "TODO(source): x"}))
+            assert report.todo_sources == 1, (kind, path)
+
+
+def test_the_count_for_data_is_the_number_of_placeholders_in_its_files():
+    """For the pan-tilt it was 3, and the file had 6."""
+    written = sum(path.read_text(encoding="utf-8").count('"citation": "TODO(source)')
+                  for path in (ROOT / "data").rglob("*.json"))
+    report = validate.Report()
+    validate.check_data(ROOT / "data", report)
+    assert report.todo_sources == written
+
+
+def test_a_source_without_a_usable_citation_is_refused_by_name():
+    """Wherever it is, and in every kind of record: a source of the wrong type ended the
+    check of anything but a robot in a traceback."""
+    harness = {"robot_id": "fixture", "source": SRC,
+               "channels": [{"joint_id": "j1", "inverted": False}],
+               "routing": [{"run_id": "r1", "travel_limit": [{"joint_id": "j1"}]}]}
+    for kind, record, path, name in (
+            ("robot", robot(), ["links", 0], "link 'base'"),
+            ("robot", robot(), ["joints", 0, "limits"], "joint 'j1' limits"),
+            ("robot", robot(), ["tool"], "tool"),
+            ("actuator", actuator(), [], "actuator"),
+            ("actuator", actuator(), ["gearbox", "torque_limit"], "gearbox.torque_limit"),
+            ("harness", harness, ["channels", 0], "channel for 'j1'"),
+            ("harness", harness, ["routing", 0, "travel_limit", 0],
+             "run 'r1' travel_limit[0]")):
+        for source, fault in (({"url": "x"}, "a source with no citation"),
+                              ({"citation": ""}, "a source with no citation"),
+                              ({"citation": 7}, "a source of the wrong type"),
+                              ("a data sheet", "a source of the wrong type")):
+            report = run(kind, planted(record, path, source))
+            assert refuses(report, f"fixture.json: {name} has {fault}"), report.failures
+
+
 # --------------------------------------------------------- ADR-0003: unknown limits
 
 def test_missing_limits_warn_but_do_not_block():
@@ -226,6 +334,25 @@ def test_missing_limits_warn_but_do_not_block():
     report = run("robot", doc)
     assert report.failures == []
     assert warns(report, "UNKNOWN, never unlimited")
+
+
+def test_a_continuous_joint_with_stops_is_refused():
+    """The type says it turns for ever and the stops say it does not. One of the two is
+    wrong, and which one is the author's to say. A torque or a speed limit is no stop."""
+    def continuous(limits):
+        doc = robot()
+        doc["joints"][0].update(type="continuous", limits=limits)
+        return run("robot", doc)
+
+    for stops in ({"lower_rad": -1.5, "upper_rad": 1.5}, {"upper_rad": 0},
+                  {"lower_mm": 0, "upper_mm": 20}):
+        report = continuous({**stops, "source": SRC})
+        assert refuses(report, f"joint 'j1': type 'continuous' carries {', '.join(stops)};")
+        assert len(report.failures) == 1
+    for limits in (None, {"effort_nm": 1.2, "velocity_rad_s": 6.0, "source": SRC}):
+        report = continuous(limits)
+        assert report.failures == []
+        assert not warns(report, "limits")
 
 
 def test_zero_axis_is_refused():

@@ -23,7 +23,9 @@ nothing about a schema meeting reality.
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -128,3 +130,15 @@ def test_each_fixture_is_a_valid_record(path):
 def test_there_is_at_least_one_fixture():
     """Guards the parametrize above: an empty glob makes it vacuously green."""
     assert list(FIXTURES.glob("*.json")), "no fixtures found"
+
+
+def test_a_test_file_run_directly_runs_all_its_tests():
+    """The block that runs a file directly sees only the tests above it. Six stood below
+    it in `test_kinematics.py`, whose docstring also named a file that does not exist."""
+    for path in sorted(Path(__file__).parent.glob("test_*.py")):
+        module = ast.parse(path.read_text(encoding="utf-8"))
+        block = [node for node in module.body
+                 if isinstance(node, ast.If) and "__name__" in ast.dump(node.test)]
+        assert block in ([], module.body[-1:]), f"{path.name}: code below its run block"
+        said = re.findall(r"python tests/(\S+)", ast.get_docstring(module) or "")
+        assert said in ([], [path.name]), f"{path.name}: its docstring says to run {said}"
