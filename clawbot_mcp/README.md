@@ -19,7 +19,7 @@ python -m clawbot_mcp.server
 | `hold` | static gravity load per joint, labelled an upper bound |
 | `can_it` | the affordance verdict — four answers, none of them an unqualified yes |
 | `bill_of_parts` | the parts list in OpenBuildCore's vocabulary, with `size_is_placeholder` on every size that still cites `TODO(source)` |
-| `export_urdf` | URDF, or the joints that make it inexpressible |
+| `export_urdf` | URDF and the parts whose weight it leaves out, or what in the record stops the export |
 | `validate` | every rule, read-only |
 
 ## Two things about this surface

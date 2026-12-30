@@ -30,7 +30,7 @@
     },
     "tool": {
       "type": ["object", "null"],
-      "description": "The end effector and, more importantly, its offset. A reachability answer is meaningless without the tool offset it assumed, so the verdict carries it (ADR-0003). Null means no tool, which is a declaration, not an omission.",
+      "description": "The end effector and, more importantly, its offset. A reachability answer is meaningless without the tool offset it assumed, so the verdict carries it (ADR-0003). An offset that is not empty, and a mass, need a `source`. Null means no tool, which is a declaration, not an omission.",
       "required": ["offset"],
       "properties": {
         "tool_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
@@ -132,7 +132,7 @@
           },
           "additionalProperties": false
         },
-        "mass_g": { "type": "number", "minimum": 0, "description": "Only for a link whose mass is not obtainable from its part_id or provenance record. Needed for a static payload derivation; absent means that derivation reports incomplete rather than assuming zero. It is the link with everything bolted to it, motors included: no derivation adds an actuator's own mass (ADR-0031)." },
+        "mass_g": { "type": "number", "minimum": 0, "description": "Only for a link whose mass is not obtainable from its part_id or provenance record. A link that gives one says in `source` where it comes from. Needed for a static payload derivation; absent means that derivation reports incomplete rather than assuming zero. It is the link with everything bolted to it, motors included: no derivation adds an actuator's own mass (ADR-0031)." },
         "center_of_mass_mm": { "$ref": "#/$defs/point", "description": "Where mass_g sits, in the link's own frame: the centre of the link with everything bolted to it. The origin of that frame is at the joint that moves the link, and a weight counted there does not load that joint at all. So a static payload derivation needs this point for a mass above zero, and reports incomplete without it (ADR-0031). It is the `origin` of a URDF `<inertial>`, which is in metres." },
         "source": { "$ref": "#/$defs/source" },
         "note": { "type": "string" }
@@ -171,8 +171,10 @@
             "upper_rad": { "type": "number", "minimum": -12.57, "maximum": 12.57 },
             "lower_mm": { "type": "number", "description": "Prismatic joints." },
             "upper_mm": { "type": "number" },
-            "effort_nm": { "type": "number", "exclusiveMinimum": 0, "description": "Maximum torque the joint may be commanded to produce. Distinct from the actuator's continuous torque: this is a limit imposed on the mechanism, that one is what the motor can sustain. A capacity derivation takes the lesser. On a joint that follows another (`mimic`), that joint's own load is held against this (ADR-0031)." },
-            "velocity_rad_s": { "type": "number", "exclusiveMinimum": 0 },
+            "effort_nm": { "type": "number", "exclusiveMinimum": 0, "description": "Joints that turn. Maximum torque the joint may be commanded to produce. Distinct from the actuator's continuous torque: this is a limit imposed on the mechanism, that one is what the motor can sustain. A capacity derivation takes the lesser. On a joint that follows another (`mimic`), that joint's own load is held against this (ADR-0031)." },
+            "velocity_rad_s": { "type": "number", "exclusiveMinimum": 0, "description": "Joints that turn." },
+            "effort_n": { "type": "number", "exclusiveMinimum": 0, "description": "Prismatic joints. Maximum force the joint may be commanded to produce. What slides is pushed with a force, and a force is not a torque (ADR-0025). URDF has one `effort` for both and leaves the unit to the joint's type; here the field names it (ADR-0032)." },
+            "velocity_mm_s": { "type": "number", "exclusiveMinimum": 0, "description": "Prismatic joints." },
             "source": { "$ref": "#/$defs/source" }
           },
           "additionalProperties": false

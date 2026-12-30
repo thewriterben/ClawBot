@@ -1600,7 +1600,7 @@ No derivation reads an actuator's `travel` yet, because of the first and the las
 ## ADR-0031 - A weight counts where it sits, and a motor carries every joint it moves
 
 **Date:** 2026-12-30
-**Status:** accepted (completes ADR-0004, which says that a load depends on the pose, and ADR-0008, which couples two joints and does not say whose motor carries them)
+**Status:** accepted (completes ADR-0004, which says that a load depends on the pose, and ADR-0008, which couples two joints and does not say whose motor carries them; ADR-0033 replaces what it decides for a weight in an export)
 
 **Context.** `hold` rested on two assumptions that nobody had made on purpose. The numbers below come from trial robots that describe no hardware.
 
@@ -1650,3 +1650,78 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 - The weight in an exported URDF file. urdfdom also wants an `<inertia>` in every `<inertial>` ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp#L303-L308)), and this repo has no tensor to write there.
 
 **Consequences.** A record that gives a weight has to say where it sits before `hold` gives a verdict. No robot in `data/` gives one, so no answer about a real robot changes. The Rust `Link` has the field too, and a caller that builds a `Link` by hand has to give it. The tests work their numbers out by hand, and compare the load at a leading joint with the work of turning it.
+
+---
+
+## ADR-0032 - A joint's numbers are in the unit of how it moves
+
+**Date:** 2026-12-30
+**Status:** accepted (completes ADR-0005, which puts the unit in the name of a field, and ADR-0025, which keeps a force out of a torque field)
+
+**Context.** The limits of a joint have some fields for a joint that turns and some for one that slides, and nothing said which joint may use which. The examples come from trial robots that describe no hardware.
+
+- A hinge could have end stops in millimetres. `validate.py` accepted them, and every answer took the numbers as they stood. With stops at 90 mm, `fk` answered for any angle up to 90 rad as if the hinge could stand there.
+- URDF has one `<limit>` for both kinds of joint. Its numbers are in rad, N·m and rad/s on a joint that turns, and in m, N and m/s on one that slides ([ROS 2 tutorial](https://github.com/ros2/ros2_documentation/blob/5ff6b51022127957ba0c440292c9f702d3275a9a/source/Capabilities/Simulation/URDF/Building-a-Movable-Robot-Model-with-URDF.rst?plain=1#L115), [JointState](https://github.com/ros2/common_interfaces/blob/a24bc1fbaed2fca1ffa916ddb61a2a730f529d95/sensor_msgs/msg/JointState.msg), both read 2026-12-30). The import stored a force of 40 N as `effort_nm: 40`, and a speed of 0.2 m/s as `velocity_rad_s: 0.2`.
+
+**Decision, for a record.** The type of a joint says which fields its limits have.
+
+| The joint | Stops | Effort | Speed |
+|---|---|---|---|
+| turns (`revolute`, and `continuous`, which has no stops) | `lower_rad`, `upper_rad` | `effort_nm` | `velocity_rad_s` |
+| slides (`prismatic`) | `lower_mm`, `upper_mm` | `effort_n` | `velocity_mm_s` |
+
+`effort_n` and `velocity_mm_s` are new. `validate.py` refuses a number in a field of the other kind, as ADR-0025 does for an actuator, and names the field to use. The `travel_limit` of a cable follows the same rule.
+
+**Decision, for an answer.** The scripts also answer for a record that `validate.py` refuses, so they apply the rule themselves.
+
+- A stop in a field of the other kind is a stop that nobody gave. `fk` says that the limits are unknown, `reach` is `incomplete`, and a cable's limit counts as not stated.
+- A force on a joint that turns makes `hold` `incomplete`. Somebody gave a cap, and no torque follows from it. An answer without it could pass a load that it forbids.
+- A joint that moves and has no axis, or one of length zero, makes `fk`, `reach` and `hold` `incomplete`. They ended with a Python error before.
+
+**Decision, for URDF.**
+
+- Import and export take the fields from the type of the joint, and convert in one place. A `<limit>` on a joint that neither turns nor slides is not imported, and a note says so.
+- Links and joints have to be one tree (ADR-0008). Import and export ask `validate.py` whether they are. Import notes each fault, and export writes no file. urdfdom is no check for this. It refuses a file with no root link or with two, and it takes one in which a link has two parents, or in which some joints form a ring beside the tree ([source](https://github.com/ros/urdfdom_headers/blob/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/model.hpp#L123-L183), read 2026-12-30, not run).
+- Export refuses a joint that moves and has no axis, because urdfdom would read it as (1,0,0) (ADR-0007).
+
+**Decision, for a source.** A weight, the place where it sits and the offset of a tool need a source, like every other number. A citation of blanks is no source.
+
+**Rejected: convert a number found in the wrong field.** 90 in a field for millimetres can be 90 degrees, 90 mm on a joint with the wrong type, or a slip. Only the author knows.
+
+**Rejected: one field whose unit depends on the type of the joint.** URDF does that, and it is how 40 N became 40 N·m here. ADR-0005 puts the unit in the name so that a number can be read on its own.
+
+**What this does not settle.**
+
+- `hold` still gives no verdict on a joint that slides (ADR-0025). `effort_n` is recorded, and nothing compares a load with it.
+- The weight in an exported URDF file, which ADR-0031 left open. ADR-0033 decides it.
+
+**Consequences.** The robot record in `data/` has no limits, no weight and no tool, so nothing changes for it. A robot that was imported from URDF with a joint that slides can have a force in `effort_nm`, and `validate.py` refuses it now: import the file again. The Rust `JointLimits` has the two new fields, and `HarnessTravelLimit` has the stops of a joint that slides, which the binding left out without a word. A caller that builds one of them by hand has to give them.
+
+## ADR-0033 - A URDF file gets no weight without its inertia
+
+**Date:** 2026-12-30
+**Status:** accepted (replaces what ADR-0031 decides for a weight in an export; its rule for the import stands)
+
+**Context.** An export wrote the weight of a link and the place where it sits. It wrote no `<inertia>`, because a record has none (ADR-0004). ADR-0031 left open what a reader makes of that. Two readers, read on 2026-12-30 and not run:
+
+- urdfdom, which ROS uses, logs an error, keeps the weight and takes the inertia as zero ([the error](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp#L303-L308), [the call that ignores it](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/model.cpp#L176), [the zeros](https://github.com/ros/urdfdom_headers/blob/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/link.hpp#L156-L157)). So a number that the export left out on purpose came back as a zero.
+- PyBullet refuses the whole file ([the error](https://github.com/bulletphysics/bullet3/blob/d3afe76132fc76b0f9b2359cbaef47a3766e7fbb/examples/Importers/ImportURDFDemo/UrdfParser.cpp#L278-L283), [where it stops](https://github.com/bulletphysics/bullet3/blob/d3afe76132fc76b0f9b2359cbaef47a3766e7fbb/examples/Importers/ImportURDFDemo/UrdfParser.cpp#L2342-L2347)).
+
+**Decision.** An export writes no weight. A link needs no `<inertial>` ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp#L428-L435)), so here the format can say "not known". For the end stops of a joint it cannot, and a joint without them still stops the export (ADR-0007).
+
+- Nothing is left out without a word. In the file, each link that has a weight in the record says so, and a note at the top says why. `urdf.py export` names the parts on the error stream, and the MCP server in `weights_left_out`. A tool with a weight is among them, because the file has no tool.
+- A weight of 0 is left out and named like any other. A link without a weight is not a link of 0 g to every reader, as the next paragraph shows.
+- Nothing of a link but its name gets into the file. So a weight without a place no longer stops an export (ADR-0031), and neither does a placeholder in the source of a link (ADR-0028).
+
+**What a simulator makes of a link without a weight is its own choice.** PyBullet counts it as 1 kg and logs a warning ([source](https://github.com/bulletphysics/bullet3/blob/d3afe76132fc76b0f9b2359cbaef47a3766e7fbb/examples/Importers/ImportURDFDemo/UrdfParser.cpp#L1051-L1060)). The converter of Gazebo leaves out the link and what hangs on it, with a warning, unless a fixed joint merges the link into its parent ([source](https://github.com/gazebosim/sdformat/blob/eb8f9aad73890a09fb5e50b8f2a763c4fe063f28/src/parser_urdf.cc#L2672-L2779)). It does the same with a weight of 0. Both were read on 2026-12-30 and not run. So the note in the file asks for weight and inertia before a simulation.
+
+**Rejected: refuse a robot that has a weight.** No record can give an inertia, so none with a weight could ever be exported, although its joints and lengths are known.
+
+**Rejected: work the inertia out from the weight and the size.** It depends on how the weight is spread, and nobody said how. The result would look like a measured number.
+
+**What this does not settle.**
+
+- A field for the inertia of a link. With one, and a source, an export could write both. No answer here needs it, because this repo works out static loads only (ADR-0004).
+- The tool. The file has none, and says so only where the tool has a weight. A placeholder in the source of a tool still stops an export, although nothing of the tool is written.
+
+**Consequences.** A weight does not survive a round trip. A record that was exported and imported again has none, and `hold` answers `incomplete` for it. The robot record in `data/` has no weight. Its export is still refused, and the refusal names the joints only, no longer the links.

@@ -158,15 +158,15 @@ def test_a_center_of_mass_has_all_three_coordinates():
     whole = {"x": 10, "y": 0, "z": -5}
     for at in ({}, {"x": 10, "z": -5}, dict(whole, y=None), dict(whole, y="0"),
                dict(whole, y=math.nan), dict(whole, y=math.inf), None):
-        doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": at})
+        doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": at, "source": SRC})
         doc["links"][1].update(mass_g=250, center_of_mass_mm=at)
         report = run("robot", doc)
         assert refuses(report, "link 'arm': center_of_mass_mm needs x, y and z"), at
         assert refuses(report, "the tool: center_of_mass_mm needs x, y and z"), at
-    doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": whole})
+    doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": whole, "source": SRC})
     doc["links"][1].update(mass_g=250, center_of_mass_mm=whole)
     assert run("robot", doc).failures == []
-    doc = robot(tool={"offset": {}, "mass_g": 40})
+    doc = robot(tool={"offset": {}, "mass_g": 40, "source": SRC})
     doc["links"][1].update(mass_g=250)
     assert run("robot", doc).failures == []
 
@@ -322,6 +322,25 @@ def test_the_count_for_data_is_the_number_of_placeholders_in_its_files():
     assert report.todo_sources == written
 
 
+def test_a_weight_or_a_tool_offset_that_nobody_vouches_for_is_refused():
+    """They are read off the hardware like a joint limit, and were taken from nobody: `hold`
+    and `reach` computed with them. A zero is a claim too, and `hold` believes it."""
+    middle = {"x": 1, "y": 0, "z": 0}
+    for claim in ({"mass_g": 5}, {"mass_g": 0}, {"center_of_mass_mm": middle}):
+        doc = robot(tool={"offset": {}, **claim})
+        doc["links"][1] = {"link_id": "arm", "part_id": "x", **claim}
+        assert run("robot", doc).failures == [
+            f"fixture.json: {what} has no source; a physical claim needs a citation"
+            for what in ("link 'arm'", "the tool")], claim
+        doc["links"][1]["source"] = doc["tool"]["source"] = SRC
+        assert run("robot", doc).failures == [], claim
+
+    reaching = {"offset": {"xyz_mm": {"x": 30, "y": 0, "z": 0}}}
+    assert refuses(run("robot", robot(tool=reaching)), "the tool has no source")
+    assert run("robot", robot(tool={**reaching, "source": SRC})).failures == []
+    assert run("robot", robot(tool={"offset": {}})).failures == []
+
+
 def test_a_source_without_a_usable_citation_is_refused_by_name():
     """Wherever it is, and in every kind of record: a source of the wrong type ended the
     check of anything but a robot in a traceback."""
@@ -339,6 +358,7 @@ def test_a_source_without_a_usable_citation_is_refused_by_name():
              "run 'r1' travel_limit[0]")):
         for source, fault in (({"url": "x"}, "a source with no citation"),
                               ({"citation": ""}, "a source with no citation"),
+                              ({"citation": " \t\n"}, "a source with no citation"),
                               ({"citation": 7}, "a source of the wrong type"),
                               ("a data sheet", "a source of the wrong type")):
             report = run(kind, planted(record, path, source))
