@@ -72,7 +72,9 @@ def test_a_pose_this_robot_cannot_be_put_in_is_refused():
         for pose, reason in (
                 ("j1=0.5,j9=1", "--pose names joint 'j9', which robot 't' does not have"),
                 ("j1=nan", "--pose must map joint_id to a finite number, got NaN for 'j1'"),
-                ("j1", "--pose is not numbers in the form j1=0.5,j2=-0.2: 'j1'")):
+                ("j1", "--pose is not numbers in the form j1=0.5,j2=-0.2: 'j1'"),
+                ("j1=2", "--pose puts joint 'j1' at 2 rad, and the limit of joint 'j1' "
+                         "stops it at 1.570796 rad")):
             answer = ask(arm(), "kinematics.py", command, "t", f"--pose={pose}")
             assert refused(answer, reason), (command, answer)
 
@@ -132,6 +134,24 @@ def test_a_tool_on_a_missing_link_is_incomplete_and_not_a_crash():
         verdict = json.loads(answer.stdout)
         assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool")
         assert "'gone'" in verdict["detail"]
+
+
+def test_a_robot_with_two_ends_is_incomplete_until_one_is_named():
+    """Here too the record is short of something, and the answer lists what to choose from."""
+    robot = arm()
+    robot["links"].append({**robot["links"][1], "link_id": "l2"})
+    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "child": "l2"})
+    asked = (("kinematics.py", "fk", "t"), ("kinematics.py", "reach", "t"),
+             ("kinematics.py", "hold", "t"), ("affordance.py", "t", "--target=100,0,0"))
+    for command in asked:
+        assert ask(robot, *command).returncode == 0, command
+    del robot["tool"]["attached_to"]
+    for command in asked:
+        answer = ask(robot, *command)
+        assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
+        verdict = json.loads(answer.stdout)
+        assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool.attached_to")
+        assert "2 ends (l1, l2)" in verdict["detail"]
 
 
 def test_a_question_that_can_be_used_is_answered():

@@ -87,10 +87,8 @@ def _robot(robot_id: str) -> dict:
 
 
 def _pose(robot: dict, pose_json: str) -> dict:
-    if not pose_json:
-        return {}
     try:
-        pose = json.loads(pose_json)
+        pose = json.loads(pose_json or "{}")    # an empty pose is a pose: all joints at zero
     except ValueError as exc:       # not JSON, or an integer longer than Python reads
         raise ToolError(f"pose_json cannot be read as JSON: {exc}") from exc
     if not isinstance(pose, dict):
@@ -184,7 +182,9 @@ def forward_kinematics(robot_id: str, pose_json: str = "") -> dict:
     """Where every link and the tool sit at a given pose.
 
     `pose_json` maps joint_id to a value — radians for revolute joints,
-    millimetres for prismatic. Omitted joints are zero. All positions are
+    millimetres for prismatic. A joint that is left out stands at zero, and a
+    mimic joint where the joint it follows puts it. A pose the robot cannot take
+    is refused, with the joint and what stops it (ADR-0029). All positions are
     relative to `base_link` and are never a world claim (ADR-0009)."""
     robot = _robot(robot_id)
     return kin.fk_verdict(robot, _pose(robot, pose_json))
@@ -195,6 +195,10 @@ def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
           samples: int = 20000, seed: int = 0) -> dict:
     """Sampled reachability. `target_mm` is "X,Y,Z" relative to base_link;
     omit it for the sampled extent of the whole workspace.
+
+    Only poses the robot can take are tried, and `caveats` names each joint for which
+    a cable, or a joint following it, ended the search before its own limits did
+    (ADR-0029).
 
     Read the verdict, not just its name. **"Reachable" is a claim and its
     negative is not** — a sampled workspace only ever proves the positive, so an
@@ -210,7 +214,8 @@ def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
 @server.tool()
 def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
     """Static gravity load per joint at a held pose, against continuous actuator
-    torque.
+    torque. `pose_json` is read as in `forward_kinematics`, and a pose the robot
+    cannot take is refused in the same way (ADR-0029).
 
     The result is a **static upper bound**: efficiency, friction, backlash and
     acceleration are not modelled, so real capacity is lower (ADR-0004). The

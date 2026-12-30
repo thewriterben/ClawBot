@@ -49,11 +49,18 @@ building on this surface, carry the caveats through.
 
 An input that cannot be used comes back as an error whose text says which one, and why: a
 `robot_id`, `assembly_id` or `harness_id` with no record; an assembly or a harness recorded for
-another robot; a `pose_json` that is not JSON, is not finite numbers, or names a joint the robot
-does not have; a `target_mm` that is not three finite numbers; a `tolerance_mm`, `payload_g` or
-`samples` that is not finite or is below zero. It is raised as a `ToolError`, because from SDK
-2.1 on an ordinary exception counts as a crash: the caller reads only which tool failed, and the
-rest is in the server's log. A verdict of `incomplete` or `refused` is an answer, not an error.
+another robot; a `pose_json` that is not JSON, is not finite numbers, names a joint the robot does
+not have, or puts one where it cannot stand (ADR-0029); a `target_mm` that is not three finite
+numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero. It is
+raised as a `ToolError`, because from SDK 2.1 on an ordinary exception counts as a crash: the
+caller reads only which tool failed, and the rest is in the server's log.
+
+A joint left out of `pose_json` stands at zero. Where that is past its stop, the pose is refused
+for a joint it does not mention, and so is an empty one.
+
+A verdict of `incomplete` or `refused` is an answer, not an error. A robot with several ends whose
+record does not say which one carries the tool gets `incomplete`, with `tool.attached_to` under
+`missing` (ADR-0029).
 
 ## Sample counts are clamped, and the clamp is reported
 
