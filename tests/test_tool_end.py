@@ -1,4 +1,5 @@
-"""Which link carries the tool when a robot has more than one end. Known answers throughout."""
+"""Which link carries the tool when a robot has more than one end, or none. Known answers
+throughout."""
 import sys
 from pathlib import Path
 
@@ -65,6 +66,21 @@ def test_two_ends_and_none_named_is_incomplete():
             assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool.attached_to")
             assert "2 ends (left, right)" in verdict["detail"]
             assert "tool_mm" not in verdict
+
+
+def test_joints_that_lead_back_are_incomplete():
+    """A loop back to the base has no end at all, and the tool used to sit at the base then.
+    The joint that closes the loop is named, wherever the record lists it."""
+    chain = [joint("j1", "base", "a", 100, 0), joint("j2", "a", "b", 100, 0)]
+    for link in ("base", "a"):
+        back = joint("j3", "b", link, 0, 0)
+        for joints in (chain + [back], [back] + chain):
+            for tool in (None, dict(PROBE, attached_to="b")):
+                for verdict in answers(robot(joints, tool)):
+                    assert (verdict["verdict"], verdict["missing"]) == ("incomplete",
+                                                                        "joint 'j3'")
+                    assert f"leads to link '{link}', which already" in verdict["detail"]
+                    assert "tool_mm" not in verdict
 
 
 def test_the_named_end_carries_the_tool():

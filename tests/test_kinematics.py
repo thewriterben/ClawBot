@@ -7,7 +7,7 @@ what it did; a known-answer test tells you it does the right thing. A 1 kg mass 
 a 100 mm arm loads the joint with 0.980665 N.m because g is 9.80665 m/s^2, and
 that is true whether or not this code has ever run.
 
-    python tests/test_kin.py
+    python tests/test_kinematics.py
 """
 from __future__ import annotations
 
@@ -407,20 +407,6 @@ def test_efficiency_is_called_inapplicable_rather_than_missing():
     assert "starting and backdriving torque" in verdict["bound_note"]
 
 
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
-    failed = 0
-    for name, fn in tests:
-        try:
-            fn()
-            print(f"pass  {name}")
-        except AssertionError as exc:
-            failed += 1
-            print(f"FAIL  {name} — {exc}")
-    print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    sys.exit(1 if failed else 0)
-
-
 # ------------------------------------------ ADR-0028: placeholders do not compute
 
 REAL_SRC = {"citation": "measured, digital caliper 0.01 mm"}
@@ -491,3 +477,17 @@ def test_the_refusal_says_why_a_caveat_would_not_do():
     answer, and this explains why a placeholder is not one of those."""
     verdict = kin.reach_verdict(_two_joint_robot(TODO_SRC), None, 5.0, 32, 1)
     assert "wrong rather than provisional" in verdict["detail"].lower()
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"pass  {name}")
+        except AssertionError as exc:
+            failed += 1
+            print(f"FAIL  {name} — {exc}")
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

@@ -280,21 +280,23 @@ def refuse_on_placeholder(robot: dict, *scopes: str) -> None:
 
 
 def forward_kinematics(robot: dict, pose: dict) -> dict:
-    """link_id -> 4x4 pose in the base frame. Every frame here is base-relative."""
+    """link_id -> 4x4 pose in the base frame. Every frame here is base-relative.
+
+    Each joint places one link. One that leads to a link with a place already closes a
+    loop, and leaving that joint out would answer for a robot nobody described."""
     refuse_on_placeholder(robot, "joints")
     pose = resolve_pose(robot, pose)
-    frames = {robot["base_link"]: IDENTITY}
-    joints = list(robot.get("joints", []))
-    for _ in range(len(joints) + 1):
-        progressed = False
-        for joint in joints:
-            parent, child = joint.get("parent"), joint.get("child")
-            if parent in frames and child not in frames:
-                value = pose.get(joint["joint_id"], 0.0)
-                frames[child] = mul(frames[parent], joint_transform(joint, value))
-                progressed = True
-        if not progressed:
-            break
+    frames, waiting = {robot["base_link"]: IDENTITY}, robot.get("joints", [])
+    while ready := [j for j in waiting if j.get("parent") in frames]:
+        waiting = [j for j in waiting if j.get("parent") not in frames]
+        for joint in ready:
+            jid, child = joint["joint_id"], joint.get("child")
+            if child in frames:
+                raise Incomplete(f"joint '{jid}'", f"leads to link '{child}', which already "
+                                 f"has its place, so the joints form a loop, not a tree "
+                                 f"(ADR-0008)")
+            frames[child] = mul(frames[joint["parent"]],
+                                joint_transform(joint, pose.get(jid, 0.0)))
     return frames
 
 
@@ -315,7 +317,7 @@ def tool_matrix(robot: dict, frames: dict):
                 f"not say which one carries the tool. Name that link: one of these, or one "
                 f"further in, such as the palm between two fingers. An end without a tool "
                 f"is named the same way, with an empty offset (ADR-0029)")
-        carrier = ends[0] if ends else robot["base_link"]
+        carrier = ends[0]
     if carrier not in frames:
         raise Incomplete("tool", f"attached_to '{carrier}' has no computed frame")
     return mul(frames[carrier], origin_matrix(tool.get("offset"))), carrier
