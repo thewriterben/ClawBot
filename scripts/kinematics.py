@@ -22,8 +22,9 @@ make an answer true travel inside the answer**, never in documentation
 
 Any missing input makes the answer `incomplete` and **names what is missing** —
 never a default that lets the computation proceed. A question that cannot be used
-as asked, such as a target with two numbers or a pose for a joint this robot does
-not have, is refused with the reason before anything is computed. Stdlib only.
+as asked, such as a target with two numbers, or a pose that names a joint this
+robot does not have or puts one past where it stops (ADR-0029), is refused with the
+reason before anything is computed. Stdlib only.
 """
 from __future__ import annotations
 
@@ -140,24 +141,109 @@ def free_joints(robot: dict) -> list[dict]:
             if j.get("type") not in ("fixed",) and not j.get("mimic")]
 
 
+def followers(robot: dict) -> dict:
+    """mimic joint_id -> (joint_id it follows, times, plus), through any chain (ADR-0008)."""
+    joints, found = joint_index(robot), {}
+    for jid in joints:
+        lead, times, plus = jid, 1, 0
+        for _ in joints:
+            mimic = joints[lead].get("mimic")
+            if not mimic:
+                break
+            plus += times * mimic.get("offset", 0)
+            times *= mimic.get("multiplier", 1)
+            lead = mimic.get("joint")
+            if lead not in joints:
+                raise Incomplete(f"joint '{lead}'", f"joint '{jid}' follows it, and the "
+                                 f"record has no joint of that name (ADR-0008)")
+        else:
+            raise Incomplete(f"joint '{jid}'", "is set by a loop of joints that follow "
+                             "each other, so no value places it (ADR-0008)")
+        if lead != jid:
+            found[jid] = (lead, times, plus)
+    return found
+
+
 def resolve_pose(robot: dict, pose: dict) -> dict:
-    """Fill in mimic joints from the joints they follow."""
-    joints = joint_index(robot)
-    resolved = dict(pose)
-    for _ in range(len(joints) + 1):          # iterate to settle chained mimics
-        changed = False
-        for jid, joint in joints.items():
-            mimic = joint.get("mimic")
-            if not mimic or jid in resolved:
-                continue
-            target = mimic.get("joint")
-            if target in resolved:
-                resolved[jid] = (resolved[target] * mimic.get("multiplier", 1)
-                                 + mimic.get("offset", 0))
-                changed = True
-        if not changed:
-            break
-    return resolved
+    """Where every joint stands. One that is left out stands at 0, and a mimic joint
+    where the joint it follows puts it, also when that one was left out."""
+    follows = followers(robot)
+    stands = {jid: pose.get(jid, 0.0) for jid in joint_index(robot) if jid not in follows}
+    for jid, (lead, times, plus) in follows.items():
+        stands[jid] = stands.get(lead, 0.0) * times + plus
+    return stands
+
+
+def routing(robot_id: str) -> list[dict] | None:
+    """The cable runs in every harness record of this robot. None: it has no record."""
+    found = None
+    for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("robot_id") == robot_id:
+            found = (found or []) + (doc.get("routing") or [])
+    return found
+
+
+def cables(robot_id: str) -> list[tuple]:
+    """(run_id, joint_id, travel_limit) for each joint a cable may stop (ADR-0012).
+
+    The limit is None where a cable crosses a joint and nobody has said how far it
+    lets that joint go."""
+    found = []
+    for run in routing(robot_id) or []:
+        limits = run.get("travel_limit") or []
+        found += [(run["run_id"], limit["joint_id"], limit) for limit in limits]
+        if not run.get("permits_full_travel"):
+            said = {limit["joint_id"] for limit in limits}
+            found += [(run["run_id"], jid, None)
+                      for jid in run.get("crosses") or [] if jid not in said]
+    return found
+
+
+def bounds(limits: dict | None) -> tuple:
+    """(lower, upper), None where nobody has said. A placeholder has not said (ADR-0028)."""
+    if not limits or validate.cites_placeholder(limits.get("source")):
+        return None, None
+    return (limits.get("lower_rad", limits.get("lower_mm")),
+            limits.get("upper_rad", limits.get("upper_mm")))
+
+
+def travel(robot: dict) -> dict:
+    """joint_id -> [(lower, what stops it), (upper, what stops it)] for each free joint.
+
+    The tightest of three claims: the joint's own limits, a cable across it, and both of
+    these for every joint that follows it, seen from the joint that is set. The travel of
+    the actuator, which ADR-0012 counts too, is not among them yet (ADR-0029)."""
+    joints, follows = joint_index(robot), followers(robot)
+    runs = cables(robot.get("robot_id"))
+    span = {j["joint_id"]: [(-math.inf, ""), (math.inf, "")] for j in free_joints(robot)}
+    # A joint's own stops count first, wherever the record lists it. A follower with the
+    # same ones, like the second finger of a gripper, is then not what stopped it.
+    for jid in [*span, *follows]:
+        lead, times, plus = follows.get(jid, (jid, 1, 0))
+        if lead not in span or not times:
+            continue
+        claims = [(bounds(joints[jid].get("limits")), f"the limit of joint '{jid}'")]
+        claims += [(bounds(limit), f"cable run '{run}' across joint '{jid}'")
+                   for run, crossed, limit in runs if crossed == jid]
+        for ends, what in claims:
+            for side, end in enumerate(ends if times > 0 else ends[::-1]):
+                if end is None:
+                    continue
+                here = (end - plus) / times or 0.0      # a mirrored 0 is not -0
+                tighter = here - span[lead][0][0] if side == 0 else span[lead][1][0] - here
+                if tighter > 1e-9:                      # by more than the rounding
+                    span[lead][side] = (here, what)
+    return span
+
+
+def pose_caveats(robot: dict) -> list[str]:
+    """What a pose was not checked against, because nobody has said it."""
+    unknown = [f"'{j['joint_id']}'" for j in robot.get("joints", [])
+               if j.get("type") in ("revolute", "prismatic") and None in bounds(j.get("limits"))]
+    said = [f"limits unknown for joint {', '.join(unknown)}: an answer here does not say "
+            f"that the robot can take this pose (ADR-0003)"] if unknown else []
+    return said + [harness_status(robot.get("robot_id"))]
 
 
 def joint_transform(joint: dict, value: float):
@@ -213,17 +299,26 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
 
 
 def tool_matrix(robot: dict, frames: dict):
-    """The flange pose with the tool offset applied — the frame ADR-0003 insists on."""
-    tool = robot.get("tool")
-    parented = {j["child"] for j in robot.get("joints", [])}
-    leaves = [lid for lid in frames if lid not in
-              {j["parent"] for j in robot.get("joints", [])}]
-    attach = (tool or {}).get("attached_to") or (leaves[0] if leaves else robot["base_link"])
-    if attach not in frames:
-        raise Incomplete("tool", f"attached_to '{attach}' has no computed frame")
-    if not tool:
-        return frames[attach], None
-    return mul(frames[attach], origin_matrix(tool.get("offset"))), tool
+    """The flange pose with the tool offset applied — the frame ADR-0003 insists on —
+    and the link that carries it: the one the record names, or else the only end.
+
+    Two arms or two fingers are two ends, and the order in which a record lists its
+    joints does not choose between them (ADR-0029)."""
+    tool = robot.get("tool") or {}
+    carrier = tool.get("attached_to")
+    if not carrier:
+        ends = validate.ends(robot, frames)
+        if len(ends) > 1:
+            raise Incomplete(
+                "tool.attached_to",
+                f"this robot has {len(ends)} ends ({', '.join(ends)}) and its record does "
+                f"not say which one carries the tool. Name that link: one of these, or one "
+                f"further in, such as the palm between two fingers. An end without a tool "
+                f"is named the same way, with an empty offset (ADR-0029)")
+        carrier = ends[0] if ends else robot["base_link"]
+    if carrier not in frames:
+        raise Incomplete("tool", f"attached_to '{carrier}' has no computed frame")
+    return mul(frames[carrier], origin_matrix(tool.get("offset"))), carrier
 
 
 def tool_offset_description(robot: dict) -> str:
@@ -231,8 +326,10 @@ def tool_offset_description(robot: dict) -> str:
     if tool is None:
         return "none declared (null is a declaration, not an omission)"
     xyz = (tool.get("offset") or {}).get("xyz_mm") or {}
+    link = tool.get("attached_to")
     return (f"tool '{tool.get('tool_id', 'unnamed')}' at "
-            f"({xyz.get('x', 0)}, {xyz.get('y', 0)}, {xyz.get('z', 0)}) mm")
+            f"({xyz.get('x', 0)}, {xyz.get('y', 0)}, {xyz.get('z', 0)}) mm"
+            + (f" from link '{link}'" if link else ""))
 
 
 def fk_verdict(robot: dict, pose: dict) -> dict:
@@ -249,33 +346,55 @@ def fk_verdict(robot: dict, pose: dict) -> dict:
         "links_mm": {lid: [round(c, 4) for c in position(m)]
                      for lid, m in sorted(frames.items())},
         "tool_mm": [round(c, 4) for c in position(tool_mat)],
+        "caveats": pose_caveats(robot),
     }
 
 
 # -------------------------------------------------------------------- reachability
 
+def one_turn(lo: float, hi: float) -> tuple:
+    """What lies between two stops, but at most one whole turn: the one around 0, or the
+    nearest to it that they allow."""
+    if hi - lo <= 2 * math.pi:
+        return lo, hi
+    lo = max(lo, -math.pi)
+    return (lo, lo + 2 * math.pi) if lo + 2 * math.pi < hi else (hi - 2 * math.pi, hi)
+
+
 def sample_ranges(robot: dict) -> list[tuple]:
     """(joint, lower, upper) for every free joint. Unknown limits stop the computation."""
-    ranges = []
-    for joint in free_joints(robot):
+    for joint in robot.get("joints", []):
         jtype, jid = joint.get("type"), joint["joint_id"]
-        if jtype == "continuous":
-            ranges.append((joint, -math.pi, math.pi))
-            continue
         if jtype in UNDETERMINED:
             raise Incomplete(
                 f"joint '{jid}'",
                 f"type '{jtype}' is not bounded by the mechanism (ADR-0009)")
+        if jtype in ("fixed", "continuous"):
+            continue
         limits = joint.get("limits")
         if not limits:
             raise Incomplete(
                 f"joint '{jid}'",
                 "no limits. UNKNOWN is never unlimited — assuming full travel would "
                 "claim points the mechanism cannot reach (ADR-0003)")
-        lo = limits.get("lower_rad", limits.get("lower_mm"))
-        hi = limits.get("upper_rad", limits.get("upper_mm"))
-        if lo is None or hi is None:
+        if validate.cites_placeholder(limits.get("source")):
+            name = f"the limits of joint '{jid}'"
+            raise Incomplete(name, validate.placeholder_detail([name]))
+        if None in bounds(limits):
             raise Incomplete(f"joint '{jid}'", "limits are present but incomplete")
+
+    ranges, span = [], travel(robot)
+    leaders = {lead for lead, _, _ in followers(robot).values()}
+    for joint in free_joints(robot):
+        jid = joint["joint_id"]
+        (lo, low_by), (hi, high_by) = span[jid]
+        if lo > hi:
+            raise Incomplete(f"joint '{jid}'",
+                             f"{low_by} and {high_by} leave it no place to stand")
+        # One turn is every way a joint can point. A second one puts the joints that
+        # follow it somewhere else, so a joint with followers is tried from stop to stop.
+        if joint.get("type") == "continuous" and (jid not in leaders or hi - lo == math.inf):
+            lo, hi = one_turn(lo, hi)
         ranges.append((joint, lo, hi))
     return ranges
 
@@ -288,7 +407,8 @@ def sample_workspace(robot: dict, samples: int, seed: int) -> list[tuple]:
 
     # Limit extremes first: a uniform draw reaches a corner of an n-joint space
     # with probability approaching zero, and the interesting reach is at the limits.
-    corners = [{}]
+    # A joint past the last corner stands as near to 0 as it can.
+    corners = [{j["joint_id"]: min(max(0.0, lo), hi) for j, lo, hi in ranges}]
     for joint, lo, hi in ranges:
         corners = [dict(c, **{joint["joint_id"]: v}) for c in corners for v in (lo, hi)]
         if len(corners) > 4096:               # 12 joints of corners is already plenty
@@ -309,24 +429,29 @@ def sample_workspace(robot: dict, samples: int, seed: int) -> list[tuple]:
 
 def harness_status(robot_id: str) -> str:
     """ADR-0012: an unchecked cable run makes reach over-claim, and must say so."""
-    directory = ROOT / "data" / "harnesses"
-    found = None
-    for path in sorted(directory.glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("robot_id") == robot_id:
-            found = doc
-            break
-    if found is None:
+    runs = routing(robot_id)
+    if runs is None:
         return "no harness record: cable routing unknown, so travel may be narrower"
-    runs = [r for r in found.get("routing") or [] if r.get("crosses")]
-    unchecked = [r["run_id"] for r in runs
-                 if r.get("permits_full_travel") is None and not r.get("travel_limit")]
-    if not runs:
+    if not any(run.get("crosses") or run.get("travel_limit") for run in runs):
         return "harness declares no runs crossing joints"
-    if unchecked:
-        return (f"{len(unchecked)} cable run(s) cross joints with permits_full_travel "
-                f"null ({', '.join(unchecked)}): nobody checked, so this over-claims")
+    unsaid = [f"'{run}' across joint '{jid}'" for run, jid, limit in cables(robot_id)
+              if None in bounds(limit)]
+    if unsaid:
+        return (f"cable run {', '.join(unsaid)}: nobody has said how far the cable lets "
+                f"the joint go, so this over-claims")
     return "harness checked: every run crossing a joint declares its travel"
+
+
+def narrowed(robot: dict) -> list[str]:
+    """Where `reach` stopped at something other than a joint's own limit (ADR-0012)."""
+    span, said = travel(robot), []
+    for joint, *tried in sample_ranges(robot):
+        jid = joint["joint_id"]
+        for side, end, (stop, what) in zip(("from", "up to"), tried, span[jid]):
+            if end == stop and what != f"the limit of joint '{jid}'":
+                said.append(f"joint '{jid}' was tried only {side} {end:.6g}: {what} "
+                            f"stops it there")
+    return said
 
 
 def reach_verdict(robot: dict, target, tolerance_mm: float,
@@ -354,6 +479,7 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
             "joint-limit result, NOT a collision result: self-collision is not "
             "modelled, so this over-claims (ADR-0003)",
             harness_status(robot.get("robot_id")),
+            *narrowed(robot),
         ],
     })
 
@@ -476,7 +602,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     try:
         refuse_on_placeholder(robot, "joints", "links", "tool")
         frames = forward_kinematics(robot, pose)
-        tool_mat, _ = tool_matrix(robot, frames)
+        tool_mat, carrier = tool_matrix(robot, frames)
     except Incomplete as exc:
         return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
 
@@ -495,13 +621,10 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
         else:
             masses.append((lid, position(frames[lid]), link["mass_g"]))
 
-    tool_link = tool.get("attached_to") or next(
-        (lid for lid in frames if lid not in
-         {j["parent"] for j in robot.get("joints", [])}), robot["base_link"])
     if tool.get("mass_g"):
-        masses.append((tool_link, position(tool_mat), tool["mass_g"]))
+        masses.append((carrier, position(tool_mat), tool["mass_g"]))
     if payload_g:
-        masses.append((tool_link, position(tool_mat), payload_g))
+        masses.append((carrier, position(tool_mat), payload_g))
 
     if missing_mass:
         return dict(
@@ -599,6 +722,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     "held pose has none, so what governs a stationary geartrain is "
                     "starting and backdriving torque, which this repo does not carry "
                     "(ADR-0018)."),
+        caveats=pose_caveats(robot),
         basis=weakest,
         basis_note=basis_note,
         gravity_in_base=list(gravity),
@@ -613,6 +737,11 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
 # server. The ValueError says what is wrong, and each of them puts its own name for
 # the input in front. It is never a SystemExit: that would end the server.
 
+# A value this close to a limit is at the limit. `reach` prints its poses to six
+# decimals, so a joint at its limit comes back up to 5e-7 beyond it.
+POSE_TOLERANCE = 1e-6
+
+
 def parse_target(text: str) -> tuple:
     """X,Y,Z in mm. Two numbers are not a point whose z does not matter."""
     try:
@@ -625,7 +754,8 @@ def parse_target(text: str) -> tuple:
 
 
 def check_pose(robot: dict, pose: dict) -> None:
-    """Every value a finite number, and every joint one that this robot has."""
+    """Every value a finite number, every joint one that this robot has, and the whole a
+    pose it can take. Every joint that cannot stand where it is put is named (ADR-0029)."""
     for joint_id, value in pose.items():
         # The bound turns away infinity (which is how Python reads 1e999), NaN, and an
         # integer too large for a float. No joint sits at any of them.
@@ -637,6 +767,33 @@ def check_pose(robot: dict, pose: dict) -> None:
     if unknown:
         raise ValueError(f"names {unknown}, which robot '{robot.get('robot_id')}' "
                          f"does not have")
+
+    try:
+        follows, span = followers(robot), travel(robot)
+    except Incomplete:
+        return  # nothing says where a follower stands: the answer itself says which one
+    wrong, stands = [], resolve_pose(robot, pose)
+    for jid, joint in known.items():
+        unit = "mm" if joint.get("type") == "prismatic" else "rad"
+        given, here = pose.get(jid), stands[jid]
+        if joint.get("type") == "fixed":
+            if given is not None and abs(given) > POSE_TOLERANCE:
+                wrong.append(f"moves joint '{jid}' to {given:g}, and that joint is fixed")
+        elif jid in follows:
+            lead, times, _ = follows[jid]
+            if given is not None and abs(given - here) > POSE_TOLERANCE * (1 + abs(times)):
+                wrong.append(f"puts joint '{jid}' at {given:g} {unit}, but it follows joint "
+                             f"'{lead}', which puts it at {here:g} {unit} (set '{lead}' instead)")
+        elif jid in span:
+            (low, low_by), (high, high_by) = span[jid]
+            if low - POSE_TOLERANCE <= here <= high + POSE_TOLERANCE:
+                continue
+            end, what = (low, low_by) if here < low else (high, high_by)
+            says = (f"leaves out joint '{jid}', which then stands at 0 {unit}"
+                    if given is None else f"puts joint '{jid}' at {here:.7g} {unit}")
+            wrong.append(f"{says}, and {what} stops it at {end:.7g} {unit}")
+    if wrong:
+        raise ValueError("; it also ".join(wrong))
 
 
 def check_amount(value: float) -> None:

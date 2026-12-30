@@ -167,7 +167,7 @@
         "object",
         "null"
       ],
-      "description": "The actuator's own travel, before any gearing. Distinct from the joint limits in the robot record: those are what the mechanism permits, this is what the motor can do. A capacity or reachability derivation takes the tighter of the two.",
+      "description": "The actuator's own travel, before any gearing. Distinct from the joint limits in the robot record: those are what the mechanism permits, this is what the motor can do. A capacity or reachability derivation is to take the tighter of the two; none reads this field yet (ADR-0029).",
       "properties": {
         "lower_rad": {
           "type": "number",

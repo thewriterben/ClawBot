@@ -113,6 +113,14 @@ def placeholder_detail(found: list[str]) -> str:
     )
 
 
+def ends(robot: dict, reached) -> list[str]:
+    """Of the links in `reached`, those that carry no other. A tree may have several:
+    two arms, two fingers (ADR-0008). Kinematics asks here too, so that a warning below
+    and an `incomplete` there are about the same robots."""
+    parents = {j.get("parent") for j in robot.get("joints", [])}
+    return sorted(lid for lid in reached if lid not in parents)
+
+
 class Report:
     """Failures block; warnings are findings a human should look at."""
 
@@ -226,7 +234,8 @@ def check_robot(path: Path, report: Report) -> dict | None:
     if base not in links:
         report.fail(where, f"base_link '{base}' is not a declared link")
 
-    # Left out, it is the leaf link (schema). Named, it has to be there.
+    # Named, it has to be there. Left out, it is the only end; a robot with several gets
+    # a warning further down, once the tree is known.
     attached = (robot.get("tool") or {}).get("attached_to")
     if attached is not None and attached not in links:
         report.fail(where, f"tool.attached_to '{attached}' is not a declared link")
@@ -348,6 +357,14 @@ def check_robot(path: Path, report: Report) -> dict | None:
                 where,
                 f"link '{orphan}' is not reachable from base_link '{base}' — "
                 f"the graph must be a tree rooted there",
+            )
+        several = ends(robot, reached)
+        if len(several) > 1 and not attached:
+            report.warn(
+                where,
+                f"{len(several)} ends ({', '.join(several)}) and no tool.attached_to: "
+                f"nothing says which link carries the tool, so forward kinematics, reach "
+                f"and capacity answer 'incomplete' (ADR-0029)",
             )
 
     # ---- measured_payload (ADR-0004)

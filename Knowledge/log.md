@@ -1107,3 +1107,22 @@ type is recordable, never whether a derivation honours what the docs promise. `c
 counts to reality, not behaviour to prose. Nothing here verifies that the code does what the writing
 says it does, that gap is probably not closable in general, and the working response is to keep
 reading this repo's documentation as a claim rather than a description.
+
+## [2026-12-24] decision | A pose the robot cannot take is refused, and several ends need a name
+
+Source: the code. -> ADR-0029
+
+**Two kinds of question got a confident answer about a robot that does not exist.** An arm whose
+joints stop at 1 rad was asked about a pose with one of them at 3 rad, and got a tool position. A
+robot with two arms got its tool on whichever arm the record lists first. The first is now refused,
+with the joint and what stops it. The second is `incomplete` until `tool.attached_to` names the link.
+
+**ADR-0012 had already decided half of it.** On 2026-08-22 it said that reach takes the tightest of
+the joint's own limits, the actuator's travel and any harness limit. The code read the first of the
+three and nothing else, so a cable somebody had measured changed nothing. Two of the three are
+carried out now. The third waits: no field says which zero an actuator's travel counts from, and the
+one conversion from joint to actuator leaves out the gear ratio.
+
+**Where the line runs.** A joint past its own stop is wrong under every condition, so the pose is
+refused, as a placeholder is (ADR-0028). A joint whose limits nobody has given may well stand there,
+so that pose is answered, with a caveat that names the joint.

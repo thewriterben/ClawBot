@@ -181,6 +181,7 @@ BAD_POSES = (
     ('{"j": 1e999}', "got Infinity for 'j'"),
     ('{"j": 1' + "0" * 400 + "}", "to a finite number"),       # too large for a float
     ('{"j9": 1.0}', "names joint 'j9', which robot 't' does not have"),
+    ('{"j": 3}', "puts joint 'j' at 3 rad, and the limit of joint 'j' stops it at 1 rad"),
 )
 BAD_TARGETS = ("left", "100,left,0", "100", "100,100", "100,100,0,999", "inf,0,0", "0,0,nan")
 # Every amount a tool can be asked for, with what else that tool has to be given.
@@ -206,8 +207,19 @@ REFUSED = (
     + [(tool, {"robot_id": "t", **more, name: -5},
         f"{name} must be a finite number, zero or more, got -5") for tool, more, name in AMOUNTS]
 )
-# Enough of a record for these: a pose or a target is refused before anything is computed.
-BARE = '{"robot_id": "t", "base_link": "base"}'
+
+
+def _one_joint(lower: float) -> str:
+    """Enough of a record for these: a pose or a target is refused before anything is
+    computed."""
+    source = {"citation": "test fixture"}
+    return json.dumps({"robot_id": "t", "base_link": "base", "joints": [
+        {"joint_id": "j", "type": "revolute", "parent": "base", "child": "l",
+         "axis": {"x": 0, "y": 0, "z": 1}, "source": source,
+         "limits": {"lower_rad": lower, "upper_rad": 1, "source": source}}]})
+
+
+BARE = _one_joint(-1)
 THEIRS = {"assemblies": '{"assembly_id": "theirs", "robot_id": "u"}',
           "harnesses": '{"harness_id": "theirs", "robot_id": "u"}'}
 
@@ -308,6 +320,35 @@ def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
             verdict = tool("t")
             assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool")
             assert "'gone'" in verdict["detail"]
+
+
+def test_no_pose_is_a_pose_and_is_checked_like_one():
+    """It is every joint at zero, and this one stops at 0.5 rad (ADR-0029)."""
+    server = load()
+    with _only_robot(server, _one_joint(0.5)):
+        for tool in (server.forward_kinematics, server.hold):
+            for pose in ({}, {"pose_json": ""}, {"pose_json": "{}"}):
+                try:
+                    tool("t", **pose)
+                except server.ToolError as exc:
+                    assert "leaves out joint 'j', which then stands at 0 rad" in str(exc)
+                    assert "stops it at 0.5 rad" in str(exc)
+                    continue
+                raise AssertionError(f"{tool.__name__} answered for {pose}")
+
+
+def test_several_ends_and_none_named_is_an_answer_not_an_error():
+    """The caller asked well and the record is short of one field, so the answer names it."""
+    server = load()
+    record = {"robot_id": "t", "base_link": "base", "joints": [
+        {"joint_id": f"j-{side}", "type": "fixed", "parent": "base", "child": side,
+         "source": {"citation": "test fixture"}} for side in ("left", "right")]}
+    with _only_robot(server, json.dumps(record)):
+        for tool, more in ((server.forward_kinematics, {}), (server.reach, {}),
+                           (server.hold, {}), (server.can_it, {"target_mm": "0,0,0"})):
+            verdict = tool("t", **more)
+            assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool.attached_to")
+            assert "2 ends (left, right)" in verdict["detail"]
 
 
 def test_fk_answers_only_from_numbers_with_a_source():

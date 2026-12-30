@@ -1520,3 +1520,41 @@ Two millimetres - the sum of two `z: 1` stand-ins - formatted exactly like a fac
 **Consequences.** The pan-tilt now refuses from `fk`, `reach`, `affordance`, `urdf export` and `manifest --as-project`, each naming the joints or links responsible, each exiting 1. Six tests cover both directions of the scoping rule and pin the wording that explains why a caveat would not have done.
 
 **And a caution about this repo's own tooling, which is the third time in two days it has been worth writing down.** Two gates were added on 2026-08-23 to catch exactly this class of problem, and neither could have found this. The coverage sweep checks recordability, not behaviour. `check_claims` checks counts, not conduct. **Nothing here verifies that the code does what the prose says it does** - that gap is still open, it is probably not closable in general, and the honest response is to keep reading the documentation as a claim rather than a description.
+
+---
+
+## ADR-0029 - A pose the robot cannot take is refused, and a robot with several ends names the one with the tool
+
+**Date:** 2026-12-24
+**Status:** accepted (carries out ADR-0012 for two of its three claims; completes ADR-0008)
+
+**Context.** Two kinds of question got a confident answer about a robot that does not exist.
+
+*A pose past a stop.* A trial arm whose joints stop at 1 rad was asked where its tool is with one joint at 3 rad. The answer was `[-197.9985, 28.224, 0]`, with no word that the arm cannot stand like that, and `hold` at a pose past a limit answered `holds`. `reach` made the same mistake on its own. ADR-0012 had decided that it takes the tightest of three claims - the joint's own limits, the actuator's travel and any harness limit - and names which one bound. The code read the first of the three and nothing else, so a point that needs a joint at 1 rad was `reachable` although a recorded cable stops that joint at 0.2 rad. Nor did it hold a `mimic` joint to that joint's own limits, and on a robot with fourteen joints 4096 of the 4101 poses it tried left joints out.
+
+*A tool on one of several ends.* ADR-0008 lets a tree branch, and the schema still said of the link a tool bolts to: "Defaults to the leaf link", as if there were one. With two arms on one base, the tool sat on whichever arm the record lists first. `tool_mm` was `[200, 0, 0]` or `[100, 40, 0]` for the same robot, and a kilogram held at the tool put 0.9807 N.m on the joint of the one arm or of the other.
+
+**Decision, for poses.** A pose that puts a joint where it cannot stand is refused before anything is computed, and the refusal names every such joint and what stops it.
+
+- What stops a joint is the tightest of its own limits, a cable across it, and either of these for a joint that follows it, seen from the joint that is set. Every harness record of the robot counts.
+- A joint that is left out stands at zero, and that is refused too where zero is past a stop. A `mimic` joint stands where the joint it follows puts it, also when that one was left out. A value that puts it elsewhere is refused, because a mimicking joint is not independently commandable (ADR-0008), and so is a value that moves a fixed joint.
+- For `fk` and `hold`, what nobody has said stops nothing, and the answer names it. Limits that are absent, are given at one end only or cite `TODO(source)`, and cables nobody measured, are listed in `caveats`. An end that is known still counts.
+- `reach` tries only poses the robot can take, and its `caveats` name each joint for which a cable or a follower ended the search before the joint's own limits did. It needs the limits of every revolute and prismatic joint, followers included, and is `incomplete` without them. A joint that turns freely has none. It is tried over one whole turn, or over as much of one as a cable leaves. One that another joint follows is tried from stop to stop if it has stops, because a second turn puts the follower somewhere else.
+- Joints that follow each other in a loop, or follow a joint the record does not have, stand nowhere. The answer is `incomplete` and names the joint.
+- A value within 1e-6 of a stop counts as at the stop. `reach` prints its poses to six decimals, and a pose it prints has to be one that `fk` and `hold` accept.
+
+**Decision, for ends.** A robot has several ends when more than one link carries no other link. Until the record names the link that carries the tool, in `tool.attached_to`, the answers of `fk`, `reach`, `hold` and `affordance` are `incomplete`; they name that field and list the ends. This holds with a tool and without one, because without one the answer is about the end itself. The link can be one of the ends or one further in, such as the palm between two fingers. An end without a tool is named the same way, with an empty offset. A robot with one end needs no name.
+
+**Rejected: answering with a caveat.** ADR-0028 drew the line. An assumption is a condition under which the answer is true, and the reader can decide whether it holds. There are no conditions under which a joint stands past its own stop, so there is nothing for a caveat to say. Limits nobody has given are the other case: the robot may well be able to take the pose, and the caveat says that nobody knows.
+
+**Rejected: moving the value to the nearest stop.** That answers a question nobody asked, and the answer looks exactly like one to the question that was.
+
+**Rejected: taking the first end, or answering for every end.** The order in which a record lists its joints says nothing about the hardware. One answer per end would be true and may come later, but it changes the shape of every answer for something the record settles with one field.
+
+**Left out.** The actuator's own travel, the third claim of ADR-0012, is still read by no derivation, and the actuator schema, which said that one takes the tighter of the two, now says so. A joint angle would first have to become an angle of the actuator, and two things are missing for that. No field says which zero a recorded travel counts from: `towerpro-mg90s` has -pi/2 to pi/2, `dynamixel-xm430-w350` has 0 to 2 pi. And the one conversion there is, `Channel::actuator_angle` in the Rust binding, does not apply the gear ratio. Also left out: a follower with a `multiplier` of 0 never moves, and its limits are not checked.
+
+**What does not change.** `validate.py` warns about several ends without a name and does not fail. Such a record is honest about what it does not say, like one with missing limits. The robot record in `data/` answers exactly as before.
+
+**Consequences.** A caller that asked for a pose past a stop got numbers and now gets an error with the reason. A robot with two arms or two fingers needs one more field before anything is derived from it. A follower whose leader is left out stands where its offset puts it, as it already did with the leader set to 0; until now it stood at 0. `fk` and `hold` carry `caveats`, as `reach` does. `tests/test_pose_rule.py` and `tests/test_tool_end.py` hold both rules, and the answers that had to stay as they were.
+
+**And ADR-0028's caution, once more.** ADR-0012's rule for reach stood for four months as a description of code nobody had written. Every check passed, because none of them compares what the code does with what the prose says it does.

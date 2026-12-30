@@ -159,6 +159,18 @@ def test_best_margin_is_at_least_as_good_as_the_found_pose():
     assert verdict["best_margin_pose"]["margin_nm"] >= verdict["margin_nm"] - 1e-9
 
 
+def test_a_pose_it_names_can_be_asked_about():
+    """Both are at the end of the travel here, and rounded to six decimals they are past it.
+    `fk` and `hold` have to take them all the same (ADR-0029)."""
+    robot, stop = lever(), 1.2345678
+    robot["joints"][0]["limits"].update(lower_rad=0.5, upper_rad=stop)
+    target = (100 * math.cos(stop), 0, -100 * math.sin(stop))
+    verdict = ask(robot, target, payload_g=200, tolerance=0.001)
+    for pose in (verdict["reach"]["pose"], verdict["best_margin_pose"]["pose"]):
+        assert pose == {"j1": 1.234568} and pose["j1"] > stop
+        kin.check_pose(robot, pose)
+
+
 def test_a_truncated_search_says_so_rather_than_looking_thorough():
     """No silent caps: if poses were dropped, the verdict names how many."""
     verdict = ask(lever(), (100, 0, 0), tolerance=100.0, samples=4000)

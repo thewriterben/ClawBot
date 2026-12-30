@@ -2,7 +2,7 @@
 
 Describe a robot once — links, joints, actuators, and where every number came from. Then ask what it can actually reach, and what it can actually hold there.
 
-**Status:** pre-alpha. Four schemas, twenty-eight ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **216 Python tests and 37 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
+**Status:** pre-alpha. Four schemas, twenty-nine ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **269 Python tests and 37 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
 
 ```
 python scripts/validate.py                     # uncited claims, degrees in _rad, non-trees
@@ -13,7 +13,7 @@ python scripts/affordance.py <id> --target X,Y,Z --payload-g N   # can this body
 python scripts/urdf.py import <file.urdf>      # reads the XML, not the parsed tree
 python -m clawbot_mcp.server                   # the same answers over MCP
 python scripts/emit_rust.py --check            # is the committed binding stale?
-python -m pytest tests/ -q                     # 216 tests
+python -m pytest tests/ -q                     # 269 tests
 cd bindings/rust && cargo test                 # 37 more, 5 of them compile_fail
 ```
 
@@ -84,7 +84,9 @@ harness          which actuator is on which channel, and which cables cross whic
 ```
 
 The graph is a **tree**, and trees branch: a torso with two arms and a head is one robot
-record. All six URDF joint types are available, including `floating` and `planar`, so a
+record. One with several ends has to say which link carries the tool, in `tool.attached_to`;
+until it does, `fk`, `reach`, `hold` and `affordance` answer `incomplete` and list the ends
+(ADR-0029). All six URDF joint types are available, including `floating` and `planar`, so a
 mechanism on a moving base is describable — and every derived answer is explicitly relative to
 `base_link`, because ClawBot has no source for where that is in the world (ADR-0009).
 
@@ -100,7 +102,7 @@ Both are the same discipline OpenBuildCore applied to print time: *if nobody mea
 
 A third rule joined them once the computation existed. **A sampled workspace only ever proves the positive** (ADR-0013). "Reachable" is a claim, and carries the pose that got there. "Not reachable" is never returned — the verdict says `no-sample-reached-it` and names how many samples were drawn, because a sampled set is inner-bounded and its silence is not evidence.
 
-And a fourth, from the wiring: **a cable that crosses a joint is a joint limit** (ADR-0012). `permits_full_travel: null` means nobody checked, never that it is fine, and a reachability answer over an unchecked harness says so in the value.
+And a fourth, from the wiring: **a cable that crosses a joint is a joint limit** (ADR-0012). `permits_full_travel: null` means nobody checked, never that it is fine, and a reachability answer over an unchecked harness says so in the value. Where somebody measured how far a cable lets its joint go, `reach` goes no further, and it names the cable if that cut the search short. A pose past any stop, a cable's or the joint's own, is refused with the joint and what stops it (ADR-0029).
 
 The fifth only appeared when the first two were composed. **ClawBot cannot tell you a robot *can* do something** (ADR-0015). Sampled reach is sound positive and unsound negative; static capacity is sound *negative* and unsound positive. Put them together and there is no combination that yields a provable yes — so `affordance.py` answers `cannot` (a real claim: an upper bound was exceeded, and real capacity is lower still), `within-static-bound` (the closest thing to yes, and not a guarantee), `unproven`, or `incomplete`. There is deliberately no affordance score: a float in [0,1] is a frequency estimate, no trials were run, and SayCan-style consumers *multiply* affordances — so a fabricated one would propagate into a product and vanish. Rank on the margin, which has units.
 
