@@ -1,13 +1,14 @@
 ---
 title: The URDF round trip, and what it costs ADR-0005
 type: concept
-updated: 2026-08-22
+updated: 2026-12-30
 sources:
   - https://raw.githubusercontent.com/ros/urdfdom/master/xsd/urdf.xsd (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros/urdfdom/master/urdf_parser/src/joint.cpp (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros-infrastructure/rep/master/rep-0103.rst (retrieved 2026-08-22)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp (retrieved 2026-12-30)
   - ClawBot/schema/robot.schema.json
-  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005)
+  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031)
 ---
 
 # The URDF round trip, and what it costs ADR-0005
@@ -53,6 +54,8 @@ The mirror problem, and the more dangerous one because it is silent.
 - A joint with `<limit effort="10" velocity="1"/>` and no bounds parses cleanly as
   `lower = upper = 0`. Indistinguishable in the parsed tree from a genuinely locked joint.
 - A joint with no `axis` becomes `(1, 0, 0)` with a debug log nobody reads.
+- A mass with no `origin` sits at the link's own origin, and nothing is logged. A weight
+  there does not load the joint that moves the link (ADR-0031).
 
 An importer that trusts the parser's output writes plausible values into a repo whose
 entire purpose is refusing them. **The importer must read the XML, not the parsed tree** —
@@ -67,11 +70,11 @@ by the format, not stated by the author.
 | `floating`, `planar` joint types | absent from the enum | **being added** — see the base-frame decision |
 | `mimic` (coupled joints) | no equivalent | **being added** — coupled tree, not a loop |
 | many `visual` / `collision` per link | none | out of scope; geometry is [[opendesigncore]]'s (ADR-0006) |
-| full inertia tensor | `mass_g` only | needed for dynamics, which ADR-0004 refuses. Record the gap. |
+| full inertia tensor | `mass_g` and `center_of_mass_mm` | the tensor is needed for dynamics, which ADR-0004 refuses. Record the gap. |
 | `safety_controller` soft limits | none | a *second* limit set. Which one binds a derivation is undecided. |
 | `transmission` / `mechanicalReduction` | `actuator_id` + `gear_ratio` | maps, roughly |
 | `dynamics` damping/friction | none | out of scope, and both default to `0` in URDF — the same absence-as-zero trap |
-| lengths in **metres** (REP-103) | millimetres (ADR-0005) | converts; one boundary, one factor of 1000 |
+| lengths in **metres** (REP-103) | millimetres (ADR-0005) | converts; one boundary, one factor of 1000. The `multiplier` of a `mimic` between a joint that slides and one that turns has a length in it too (ADR-0031) |
 
 ## The verdict on ADR-0005
 

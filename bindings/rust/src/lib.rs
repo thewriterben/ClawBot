@@ -283,6 +283,10 @@ pub struct Link {
     /// record. `None` means a static capacity derivation reports incomplete
     /// rather than assuming zero.
     pub mass_g: Option<f64>,
+    /// Where `mass_g` sits, in millimetres, in the link's own frame. `None` means
+    /// nobody said. It never means the origin of that frame: a weight there would
+    /// not load the joint that moves the link (ADR-0031).
+    pub center_of_mass_mm: Option<Vec3>,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -648,6 +652,7 @@ pub const ROBOTS: &[Robot] = &[
             make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
             make_material: Some("petg"),
             mass_g: None,
+            center_of_mass_mm: None,
         },
         Link {
             id: "yoke",
@@ -656,6 +661,7 @@ pub const ROBOTS: &[Robot] = &[
             make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
             make_material: Some("petg"),
             mass_g: None,
+            center_of_mass_mm: None,
         },
         Link {
             id: "head",
@@ -664,6 +670,7 @@ pub const ROBOTS: &[Robot] = &[
             make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
             make_material: Some("petg"),
             mass_g: None,
+            center_of_mass_mm: None,
         },
         ],
         joints: &[

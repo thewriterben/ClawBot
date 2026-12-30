@@ -1142,3 +1142,26 @@ is an inverted one. No harness record exists yet, so no stored number is affecte
 
 **ROS uses the meaning that was dropped.** An offset taken from a ROS transmission has to be
 converted: `-n * x_off`, with `n` its reduction.
+
+## [2026-12-30] decision | A weight counts where it sits, and a motor carries every joint it moves
+
+Source: the code; urdfdom's `link.cpp` at `bfcf29f`. -> ADR-0031
+
+`hold` counted the weight of a link at the link's own joint, because no field said where it sits.
+An arm of 1 kg with its weight 100 mm out put no load on the joint that lifts it. A record gives
+the place now (`center_of_mass_mm`), and a weight without one makes the answer `incomplete`.
+
+**One motor was charged with one joint.** Where a joint follows another through a gear or a rod,
+the same motor holds both, and `hold` counted the first joint alone. On a trial robot it gave
+2.942 N·m whatever the multiplier was. The work of turning the joint that leads is 0.981 N·m with
+a multiplier of -1, and 4.903 N·m with 1.
+
+**Why it hid.** No record in `data/` gives a weight or couples two joints. The tests expected a
+link's weight at its joint and the tool's at the tool point, which is where the old code put them.
+
+**The URDF boundary has the same trap.** urdfdom puts a mass with no `<origin>` at the link's own
+origin and logs nothing. Import now leaves the place out and says so, and export refuses.
+
+**A mimic can have a unit.** Between a joint that slides and one that turns, its multiplier has a
+length in it, in metres in URDF and in millimetres here. Import and export copied the number, so
+the motor of an imported rack would have carried a thousandth of its load. Both convert it now.

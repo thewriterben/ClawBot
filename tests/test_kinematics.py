@@ -195,6 +195,9 @@ def with_actuator(monkey_value, volts=None):
     kin.supply_volts = lambda robot_id: volts
 
 
+AT_ITS_JOINT = {"x": 0, "y": 0, "z": 0}
+
+
 def single_joint(effort_nm=10.0, link_mass_g=0, tool_mass_g=0, arm_mm=100) -> dict:
     """One revolute joint about y at the origin, with the mass `arm_mm` out along x."""
     return {
@@ -212,7 +215,8 @@ def single_joint(effort_nm=10.0, link_mass_g=0, tool_mass_g=0, arm_mm=100) -> di
              "source": SRC},
         ],
         "tool": {"offset": {"xyz_mm": {"x": arm_mm, "y": 0, "z": 0}},
-                 "attached_to": "l1", "mass_g": tool_mass_g, "source": SRC},
+                 "attached_to": "l1", "mass_g": tool_mass_g,
+                 "center_of_mass_mm": {"x": arm_mm, "y": 0, "z": 0}, "source": SRC},
         "source": SRC,
     }
 
@@ -245,7 +249,8 @@ def test_load_scales_linearly_with_the_lever_arm():
 def with_weight(robot, mass_g, at_mm) -> dict:
     """The robot with one more weight bolted to l1, this far out along x."""
     robot["links"].append({"link_id": "weight", "part_id": "mechanical/x",
-                           "mass_g": mass_g, "source": SRC})
+                           "mass_g": mass_g, "center_of_mass_mm": AT_ITS_JOINT,
+                           "source": SRC})
     robot["joints"].append({"joint_id": "bolt", "type": "fixed", "parent": "l1",
                             "child": "weight", "source": SRC,
                             "origin": {"xyz_mm": {"x": at_mm, "y": 0, "z": 0}}})
@@ -253,11 +258,11 @@ def with_weight(robot, mass_g, at_mm) -> dict:
 
 
 def elbow_arm() -> dict:
-    """A second joint 100 mm out, with a link of 1 kg there and a tool of 1 kg 200 mm on."""
+    """A second joint 100 mm out, with 1 kg right there and a tool of 1 kg 200 mm on."""
     robot = single_joint(tool_mass_g=1000, arm_mm=200)
     shoulder = robot["joints"][0]
     robot["links"].append({"link_id": "l2", "part_id": "mechanical/x", "mass_g": 1000,
-                           "source": SRC})
+                           "center_of_mass_mm": AT_ITS_JOINT, "source": SRC})
     robot["joints"].append({**shoulder, "joint_id": "j2", "parent": "l1", "child": "l2",
                             "origin": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
                             "limits": {**shoulder["limits"],
@@ -289,17 +294,22 @@ def test_a_forearm_folded_back_past_the_shoulder_takes_load_off_it():
 def lifted(robot, pose) -> float:
     """The work it took to bring the weights to their heights, in N.m: m * g * z, added up."""
     frames = kin.forward_kinematics(robot, pose)
-    weights = [(link.get("mass_g", 0), kin.position(frames[link["link_id"]]))
-               for link in robot["links"]]
-    weights.append((robot["tool"]["mass_g"], tool_at(robot, pose)))
-    return sum(mass_g / 1000 * 9.80665 * point[2] / 1000 for mass_g, point in weights)
+    carrier = kin.tool_matrix(robot, frames)[1]
+    work = 0
+    for part, link in [(robot["tool"], carrier)] + [(l, l["link_id"]) for l in robot["links"]]:
+        if part.get("mass_g"):
+            *turn, height_mm = frames[link][2]             # the row that gives z
+            height_mm += sum(t * part["center_of_mass_mm"][k] for t, k in zip(turn, "xyz"))
+            work += part["mass_g"] / 1000 * 9.80665 * height_mm / 1000
+    return work
 
 
 def test_the_load_is_the_work_of_turning_the_joint_a_little():
     """The same loads by another road, with no lever arm and no axis in it."""
     robot = with_weight(elbow_arm(), 1700, -140)
     robot["joints"][1]["axis"] = {"x": 1, "y": 2, "z": 0}
-    robot["tool"]["offset"]["xyz_mm"] = {"x": 150, "y": -40, "z": 60}
+    robot["links"][2]["center_of_mass_mm"] = {"x": 70, "y": 25, "z": -30}
+    robot["tool"]["center_of_mass_mm"] = {"x": 150, "y": -40, "z": 60}
     for pose in {"j1": 0, "j2": 0}, {"j1": .4, "j2": -.9}, {"j1": -1.1, "j2": 2.6}:
         for jid, load_nm in loads(robot, pose).items():
             up, down = (lifted(robot, {**pose, jid: pose[jid] + turn})

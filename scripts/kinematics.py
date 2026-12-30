@@ -622,6 +622,46 @@ def descendants(robot: dict, link_id: str) -> set:
     return out
 
 
+def weight_at(part: dict, frame):
+    """Where a part's weight sits, seen from the base. None when nobody said (ADR-0031)."""
+    at = validate.center_of_mass(part)
+    return None if at is None else position(mul(frame, translation(*(at[k] for k in "xyz"))))
+
+
+def gravity_work(robot: dict, frames: dict, joint: dict, masses: list, gravity) -> float:
+    """What gravity does while a joint moves a little: per radian in N.m, which is the
+    torque, and per millimetre for a joint that slides. So the multiplier between two coupled
+    joints turns the one into the other. Weights on the two sides of a joint pull against
+    each other, so the sign stays until all are added."""
+    child_frame = frames[joint["child"]]
+    pivot = position(child_frame)
+    below = descendants(robot, joint["child"]) | {joint["child"]}
+
+    # The joint axis is declared in the CHILD frame; rotate it into the base
+    # frame, where gravity is expressed.
+    local = joint.get("axis") or {}
+    axis = tuple(sum(child_frame[i][k] * local.get("xyz"[k], 0.0) for k in range(3))
+                 for i in range(3))
+    norm = math.sqrt(sum(c * c for c in axis)) or 1.0
+    axis = tuple(c / norm for c in axis)
+
+    # Anything NOT below this joint is carried by the structure above it and does not load it.
+    work = 0.0
+    for lid, point, mass_g in masses:
+        if lid not in below:
+            continue
+        force = tuple(c * (mass_g / 1000.0) * G for c in gravity)           # newtons
+        if joint["type"] == "prismatic":
+            work += sum(axis[i] * force[i] for i in range(3)) / MM_PER_M
+            continue
+        r = tuple((point[i] - pivot[i]) / MM_PER_M for i in range(3))       # metres
+        cross = (r[1] * force[2] - r[2] * force[1],
+                 r[2] * force[0] - r[0] * force[2],
+                 r[0] * force[1] - r[1] * force[0])
+        work += sum(axis[i] * cross[i] for i in range(3))                   # n . (r x F)
+    return work
+
+
 def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     """Static gravity load per joint. An upper bound, and it says so (ADR-0004)."""
     conflict = None
@@ -657,18 +697,21 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
 
     # (link_id the mass rides on, position_mm, mass_g). The link matters: a mass
     # only loads the joints BELOW which it hangs.
-    masses = []
-    missing_mass = []
+    masses, missing_mass, unplaced = [], [], []
     for lid, link in links.items():
         if lid == robot["base_link"]:
             continue
-        if link.get("mass_g") is None:
+        mass_g, centre = link.get("mass_g"), weight_at(link, frames[lid])
+        if mass_g is None:
             missing_mass.append(lid)
-        else:
-            masses.append((lid, position(frames[lid]), link["mass_g"]))
+        elif mass_g and centre is None:
+            unplaced.append(f"'{lid}'")
+        elif mass_g:
+            masses.append((lid, centre, mass_g))
 
+    tool_centre = weight_at(tool, frames[carrier])
     if tool.get("mass_g"):
-        masses.append((carrier, position(tool_mat), tool["mass_g"]))
+        masses.append((carrier, tool_centre, tool["mass_g"]))
     if payload_g:
         masses.append((carrier, position(tool_mat), payload_g))
 
@@ -686,19 +729,73 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     "off it, so absent is never zero. A tool that is only a point, with no "
                     "weight of its own, says 0."))
 
-    # The load on a joint that slides is as real as the load on one that turns, so a joint
-    # nobody checked is named. Passed over, it would read as one that holds.
-    sliding = ", ".join(f"joint '{j['joint_id']}'" for j in robot.get("joints", [])
-                        if j.get("type") == "prismatic")
-    unchecked = (f"not checked: {sliding}. A joint that slides is held by a force, and "
-                 f"this works out torques only, about the joints that turn (ADR-0025)")
+    if unplaced:
+        return dict(
+            base, verdict="incomplete", missing="link centre of mass",
+            detail=(f"link(s) {', '.join(sorted(unplaced))} have a mass_g and no "
+                    f"center_of_mass_mm with x, y and z. The same weight pulls harder the "
+                    f"further out it sits. Counted at the link's own joint it would not "
+                    f"load that joint at all (ADR-0031)."))
+    if tool.get("mass_g") and tool_centre is None:
+        return dict(
+            base, verdict="incomplete", missing="tool centre of mass",
+            detail=("the tool has a mass_g and no center_of_mass_mm with x, y and z. Its "
+                    "offset is where it works, and its weight sits somewhere else, mostly "
+                    "nearer (ADR-0031)."))
 
-    results, binding = [], None
+    # A mimic knows the joint it follows by name only. One that two joints share does not say
+    # which motor carries which.
+    names = [joint["joint_id"] for joint in robot.get("joints", [])]
+    shared = sorted(name for name in set(names) if names.count(name) > 1)
+    if shared and any(joint.get("mimic") for joint in robot.get("joints", [])):
+        return dict(base, verdict="incomplete", missing=f"which joint '{shared[0]}' is meant",
+                    detail=("more than one joint has this name, and a joint that follows "
+                            "another knows it by its name only. So the record does not say "
+                            "which motor carries which joint (ADR-0031)."))
+
+    # One motor moves a joint and every joint that follows it, so it carries all of them. A
+    # follower's share counts by how far it moves while the motor's own joint moves (ADR-0031).
+    joints = joint_index(robot)
+    lead_of = {jid: lead for jid, (lead, _, _) in followers(robot).items()}
+    for jid, lead in lead_of.items():
+        for name in (lead, jid):
+            if joints[name].get("type") == "fixed":
+                return dict(base, verdict="incomplete", missing=f"joint '{name}'",
+                            detail=(f"joint '{jid}' follows joint '{lead}', and a fixed "
+                                    f"joint neither leads nor follows. So the record does "
+                                    f"not say what carries joint '{jid}' (ADR-0008)."))
+        if joints[jid].get("actuator_id"):
+            return dict(base, verdict="incomplete", missing=f"which motor moves joint '{jid}'",
+                        detail=(f"it follows joint '{lead}' and names an actuator_id of its "
+                                f"own. That says which kind of motor and not which one, so it "
+                                f"can be the same motor named twice, or a second one. One "
+                                f"motor is named once, on the joint that leads. Where each "
+                                f"joint has its own and nothing joins them, there is no "
+                                f"mimic (ADR-0031)."))
+
+    def carried(joint: dict) -> tuple[float, list]:
+        """The load at this joint with all that follow it, and which ones those are."""
+        load, others = gravity_work(robot, frames, joint, masses, gravity), []
+        for other in robot.get("joints", []):
+            mimic = other.get("mimic") or {}
+            if mimic.get("joint") == joint["joint_id"]:
+                its_load, behind_it = carried(other)
+                load += mimic.get("multiplier", 1) * its_load
+                others += [other["joint_id"], *behind_it]
+        return load, others
+
+    results, binding, not_judged = [], None, []
     bases: list = []                           # ADR-0018: report the weakest basis used
     for joint in robot.get("joints", []):
-        if joint.get("type") not in ("revolute", "continuous"):
+        jid, follows = joint["joint_id"], bool(joint.get("mimic"))
+        if (joint.get("type") not in ("revolute", "continuous")
+                or follows and (joint.get("limits") or {}).get("effort_nm") is None):
+            # No row of its own. Its load is in the row of the joint it follows, if it follows
+            # one that turns.
+            lead = joints[lead_of.get(jid, jid)] if follows else joint
+            if lead.get("type") == "prismatic":
+                not_judged.append(joint)
             continue
-        jid = joint["joint_id"]
         if joint.get("actuator_id"):
             actuator = load_actuator(joint["actuator_id"]) or {}
             bases.append((actuator.get("gearbox") or {}).get("basis")
@@ -708,40 +805,26 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
         except Incomplete as exc:
             return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
 
-        child_frame = frames[joint["child"]]
-        pivot = position(child_frame)
-        below = descendants(robot, joint["child"]) | {joint["child"]}
-
-        # The joint axis is declared in the CHILD frame; rotate it into the base
-        # frame, where gravity is expressed.
-        local = joint.get("axis") or {}
-        axis_base = tuple(
-            sum(child_frame[i][k] * (local.get("xyz"[k], 0.0)) for k in range(3))
-            for i in range(3))
-        norm = math.sqrt(sum(c * c for c in axis_base)) or 1.0
-        axis_base = tuple(c / norm for c in axis_base)
-
-        # Torque about the joint axis is n . (r x F). Weights on its two sides pull against
-        # each other, so the sign stays until all are added. Anything NOT below this joint
-        # is carried by the structure above it and does not load it.
-        torque_nm = 0.0
-        for lid, point, mass_g in masses:
-            if lid not in below:
-                continue
-            r = tuple((point[i] - pivot[i]) / MM_PER_M for i in range(3))   # metres
-            force = tuple(c * (mass_g / 1000.0) * G for c in gravity)       # newtons
-            cross = (r[1] * force[2] - r[2] * force[1],
-                     r[2] * force[0] - r[0] * force[2],
-                     r[0] * force[1] - r[1] * force[0])
-            torque_nm += sum(axis_base[i] * cross[i] for i in range(3))
+        torque_nm, others = carried(joint)
         load_nm = abs(torque_nm)
         margin = capacity - load_nm
         row = {"joint_id": jid, "capacity_nm": round(capacity, 4),
                "static_load_nm": round(load_nm, 4), "margin_nm": round(margin, 4),
                "holds": margin >= 0}
+        if others:
+            row["carries"] = others
         results.append(row)
         if binding is None or margin < binding["margin_nm"]:
             binding = row
+
+    # The load on a joint that slides is as real as the load on one that turns, so a joint
+    # nobody checked is named. Passed over, it would read as one that holds. So would a joint
+    # that a slide moves: its load is at the slide's motor.
+    sliding = ", ".join(f"joint '{joint['joint_id']}'" for joint in not_judged)
+    unchecked = (f"not checked: {sliding}. A joint that slides is held by a force, and "
+                 f"this works out torques only, about the joints that turn (ADR-0025)")
+    if any(joint.get("mimic") for joint in not_judged):
+        unchecked += ". The same motor carries a joint that follows it (ADR-0031)"
 
     if not results:
         return dict(base, verdict="incomplete", missing=sliding or "revolute joints",
@@ -772,6 +855,16 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                                "than actuator data, so no actuator basis applies."),
     }[weakest]
 
+    granted = []
+    if payload_g:
+        granted.append("the payload is counted at the tool point. Nobody has said where its "
+                       "own weight sits, and further out it pulls harder (ADR-0031)")
+    if lead_of:
+        following = ", ".join(f"joint '{jid}'" for jid in lead_of)
+        granted.append(f"{following}: moved by another joint's motor, through a linkage that "
+                       f"is taken to lose nothing. Whether the linkage bears the load is not "
+                       f"checked (ADR-0031)")
+
     holds = all(r["holds"] for r in results)
     answer = dict(
         base,
@@ -785,7 +878,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     "held pose has none, so what governs a stationary geartrain is "
                     "starting and backdriving torque, which this repo does not carry "
                     "(ADR-0018)."),
-        caveats=pose_caveats(robot),
+        caveats=pose_caveats(robot) + granted,
         basis=weakest,
         basis_note=basis_note,
         gravity_in_base=list(gravity),

@@ -221,6 +221,11 @@ def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
     only. The answer names it, and is `incomplete` unless a joint that turns is already
     overloaded (ADR-0025).
 
+    The weight of a link or of the tool counts where its `center_of_mass_mm` puts it, and
+    the payload at the tool point. A weight that nobody placed makes the answer
+    `incomplete`. A motor also carries the joints that follow its own (`mimic`), and its
+    row names them under `carries` (ADR-0031).
+
     The result is a **static upper bound**: efficiency, friction, backlash and
     acceleration are not modelled, so real capacity is lower (ADR-0004). The
     `bound` field says so and must not be dropped when summarising."""

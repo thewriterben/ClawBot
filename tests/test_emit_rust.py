@@ -112,6 +112,18 @@ def test_absent_values_emit_none_never_a_sentinel():
     assert "0.0" not in rendered.split("limits:")[1].split(",")[0]
 
 
+def test_a_weight_with_no_place_emits_none():
+    """ADR-0031. A caller that read zeros here would put the weight at the link's own joint,
+    where it pulls on nothing. A coordinate that is missing makes the point missing."""
+    link = {"link_id": "l", "part_id": "mechanical/x", "mass_g": 250}
+    for at in (None, {}, {"x": 100, "z": -20}):
+        rendered = emit_rust.render_link(dict(link, center_of_mass_mm=at))
+        assert "center_of_mass_mm: None," in rendered, at
+    rendered = emit_rust.render_link(dict(link, center_of_mass_mm={"x": 100, "y": 0, "z": -20}))
+    assert ("center_of_mass_mm: Some(Vec3 { x: 100.0_f64, y: 0.0_f64, z: -20.0_f64 }),"
+            in rendered)
+
+
 def test_a_data_change_makes_the_check_fail():
     """Proof the gate is load-bearing rather than always green."""
     original = emit_rust.load
