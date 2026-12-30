@@ -36,7 +36,7 @@
         "tool_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
         "attached_to": { "type": "string", "description": "link_id of the flange this tool bolts to. May be left out while the robot has one end, and is then that end. With several, such as two arms or two fingers, it has to be named, and until it is, kinematics, reach and capacity answer `incomplete` (ADR-0029). An end without a tool is named the same way, with an empty offset." },
         "offset": { "$ref": "#/$defs/transform" },
-        "mass_g": { "type": "number", "minimum": 0, "description": "A tool's own mass consumes payload capacity before any workpiece does." },
+        "mass_g": { "type": "number", "minimum": 0, "description": "A tool's own mass consumes payload capacity before any workpiece does. Absent means a static derivation reports incomplete rather than assuming zero; a tool that is only a point says 0." },
         "source": { "$ref": "#/$defs/source" }
       },
       "additionalProperties": false

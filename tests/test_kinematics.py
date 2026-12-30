@@ -46,7 +46,8 @@ def planar_arm(tool=True) -> dict:
     }
     if tool:
         robot["tool"] = {"offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
-                         "tool_id": "probe", "attached_to": "l2", "source": SRC}
+                         "tool_id": "probe", "attached_to": "l2", "mass_g": 0,
+                         "source": SRC}
     return robot
 
 
@@ -239,6 +240,72 @@ def test_load_scales_linearly_with_the_lever_arm():
     at_200 = kin.hold_verdict(single_joint(tool_mass_g=1000, arm_mm=200),
                               {"j1": 0}, 0)["joints"][0]["static_load_nm"]
     assert abs(at_200 - 2 * at_100) < 1e-4
+
+
+def with_weight(robot, mass_g, at_mm) -> dict:
+    """The robot with one more weight bolted to l1, this far out along x."""
+    robot["links"].append({"link_id": "weight", "part_id": "mechanical/x",
+                           "mass_g": mass_g, "source": SRC})
+    robot["joints"].append({"joint_id": "bolt", "type": "fixed", "parent": "l1",
+                            "child": "weight", "source": SRC,
+                            "origin": {"xyz_mm": {"x": at_mm, "y": 0, "z": 0}}})
+    return robot
+
+
+def elbow_arm() -> dict:
+    """A second joint 100 mm out, with a link of 1 kg there and a tool of 1 kg 200 mm on."""
+    robot = single_joint(tool_mass_g=1000, arm_mm=200)
+    shoulder = robot["joints"][0]
+    robot["links"].append({"link_id": "l2", "part_id": "mechanical/x", "mass_g": 1000,
+                           "source": SRC})
+    robot["joints"].append({**shoulder, "joint_id": "j2", "parent": "l1", "child": "l2",
+                            "origin": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
+                            "limits": {**shoulder["limits"],
+                                       "lower_rad": -math.pi, "upper_rad": math.pi}})
+    robot["tool"]["attached_to"] = "l2"
+    return robot
+
+
+def loads(robot, pose) -> dict:
+    return {j["joint_id"]: j["static_load_nm"]
+            for j in kin.hold_verdict(robot, pose, 0)["joints"]}
+
+
+def test_weights_on_the_two_sides_of_a_joint_pull_against_each_other():
+    """1 kg at +100 mm turns the joint with 0.980665 N.m, and at -100 mm turns it back."""
+    for mass_g, at_mm, load_nm in ((1000, -100, 0), (500, -100, 0.4903),
+                                   (2000, -100, 0.9807), (1000, 100, 1.9613)):
+        robot = with_weight(single_joint(tool_mass_g=1000), mass_g, at_mm)
+        assert loads(robot, {}) == {"j1": load_nm}, (mass_g, at_mm)
+
+
+def test_a_forearm_folded_back_past_the_shoulder_takes_load_off_it():
+    """Straight, the two weights are 100 and 300 mm out from the shoulder: 0.4 kg.m. Folded
+    back they are at 100 and -100 mm: nothing. The elbow carries its 0.2 kg.m both times."""
+    assert loads(elbow_arm(), {}) == {"j1": 3.9227, "j2": 1.9613}
+    assert loads(elbow_arm(), {"j2": math.pi}) == {"j1": 0, "j2": 1.9613}
+
+
+def lifted(robot, pose) -> float:
+    """The work it took to bring the weights to their heights, in N.m: m * g * z, added up."""
+    frames = kin.forward_kinematics(robot, pose)
+    weights = [(link.get("mass_g", 0), kin.position(frames[link["link_id"]]))
+               for link in robot["links"]]
+    weights.append((robot["tool"]["mass_g"], tool_at(robot, pose)))
+    return sum(mass_g / 1000 * 9.80665 * point[2] / 1000 for mass_g, point in weights)
+
+
+def test_the_load_is_the_work_of_turning_the_joint_a_little():
+    """The same loads by another road, with no lever arm and no axis in it."""
+    robot = with_weight(elbow_arm(), 1700, -140)
+    robot["joints"][1]["axis"] = {"x": 1, "y": 2, "z": 0}
+    robot["tool"]["offset"]["xyz_mm"] = {"x": 150, "y": -40, "z": 60}
+    for pose in {"j1": 0, "j2": 0}, {"j1": .4, "j2": -.9}, {"j1": -1.1, "j2": 2.6}:
+        for jid, load_nm in loads(robot, pose).items():
+            up, down = (lifted(robot, {**pose, jid: pose[jid] + turn})
+                        for turn in (1e-4, -1e-4))
+            assert abs(load_nm - abs(up - down) / 2e-4) < 1e-4, (pose, jid)
+            assert load_nm > 0.1, "a load of nothing would prove little"
 
 
 def test_a_payload_beyond_capacity_is_reported_not_rounded_away():

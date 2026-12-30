@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import affordance  # noqa: E402
 import kinematics as kin  # noqa: E402
 import urdf  # noqa: E402
-from test_kinematics import SRC, planar_arm, single_joint  # noqa: E402
+from test_kinematics import SRC, planar_arm, single_joint, with_weight  # noqa: E402
 
 TODO = {"citation": "TODO(source)"}
 
@@ -27,7 +27,7 @@ def data(monkeypatch, tmp_path):
     monkeypatch.setattr(kin, "ROOT", tmp_path)
 
     def write(folder, **record):
-        path = tmp_path / "data" / folder / "t.json"
+        path = tmp_path / "data" / folder / f"{record.get('harness_id', 't')}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record), encoding="utf-8")
 
@@ -146,6 +146,57 @@ def test_a_voltage_stands_on_its_own_source_or_else_on_the_record_s(data, power,
     if not known:
         assert answer["missing"] == "harness supply voltage"
         assert "TODO(source)" in answer["detail"]
+
+
+@pytest.mark.parametrize("name", ["a", "z"])     # read before the 12 V of t.json, or after it
+@pytest.mark.parametrize("record, volts, gives", [
+    ({"power": {"supply_volts": 12.0}}, 12.0, None),
+    ({"power": {"supply_volts": 24.0}, "robot_id": "other"}, 12.0, None),
+    ({"routing": []}, 12.0, None),                                      # cables, and no more
+    ({"power": {"supply_volts": 24.0}}, None, "24.0 V"),
+    ({"power": {"supply_volts": 12.0, "source": TODO}}, None, "none with a source"),
+    ({"channels": [{"joint_id": "j1"}]}, None, "none with a source")])  # drives a joint
+def test_the_harness_records_of_a_robot_have_to_agree(data, name, record, volts, gives):
+    robot = motor(data, {"at_volts": 12.0, "value": 2.0}, {"at_volts": 24.0, "value": 4.0})
+    data("harnesses", **{"harness_id": name, "robot_id": "lever", "source": SRC, **record})
+    answers = asked(robot, (100, 0, 0))
+    assert answers["hold"]["supply_volts"] == volts
+    for answer in answers["hold"], answers["can_it"]:
+        assert (answer["verdict"] == "incomplete") == (volts is None)
+        if gives:
+            assert answer["missing"] == "harness supply voltage"
+            assert "t.json gives 12.0 V" in answer["detail"]
+            assert f"{name}.json gives {gives}" in answer["detail"]
+
+
+def test_two_voltages_do_not_stop_a_robot_that_needs_none(data):
+    for name, volts in ("a", 12.0), ("b", 24.0):
+        data("harnesses", harness_id=name, robot_id="lever", source=SRC,
+             power={"supply_volts": volts})
+    answer = hold(single_joint(tool_mass_g=1000))        # its limit says what it can carry
+    assert answer["verdict"] == "holds" and answer["supply_volts"] is None
+
+
+def test_a_counterweight_is_no_reason_for_a_cannot():
+    """1 kg on either side of a joint that carries 0.5 N·m: half of what one of them needs."""
+    robot = with_weight(single_joint(effort_nm=.5, tool_mass_g=1000), 1000, -100)
+    answers = asked(robot, (100, 0, 0))
+    assert answers["hold"]["verdict"] == "holds"
+    assert answers["can_it"]["verdict"] == "within-static-bound"
+    assert answers["can_it"]["margin_nm"] == .5
+
+
+def test_a_tool_nobody_weighed_stops_the_answer():
+    """2 kg at -100 mm are too much for this joint, unless the tool on its other side weighs
+    enough. A tool of 0 g is an answer, and so is no tool. A weight left out is not."""
+    robot = with_weight(single_joint(effort_nm=1, tool_mass_g=1500), 2000, -100)
+    assert hold(robot)["joints"][0]["static_load_nm"] == 0.4903
+    del robot["tool"]["mass_g"]
+    answers = asked(robot, (100, 0, 0))
+    for answer in answers["hold"], answers["can_it"]:
+        assert answer["verdict"] == "incomplete" and answer["missing"] == "tool mass"
+    for tool in {**robot["tool"], "mass_g": 0}, None:
+        assert hold({**robot, "tool": tool})["verdict"] == "exceeds-capacity"
 
 
 STOP = {"joint_id": "j1", "lower_rad": -.2, "upper_rad": .2, "how_determined": "measured"}
