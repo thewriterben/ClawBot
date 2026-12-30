@@ -1126,3 +1126,19 @@ one conversion from joint to actuator leaves out the gear ratio.
 **Where the line runs.** A joint past its own stop is wrong under every condition, so the pose is
 refused, as a placeholder is (ADR-0028). A joint whose limits nobody has given may well stand there,
 so that pose is answered, with a caveat that names the joint.
+
+## [2026-12-24] decision | The words for the zero offset described a different number
+
+Source: the code; ros2_control's `simple_transmission.hpp` at `bb84adc`. -> ADR-0030
+
+The schema and the crate described `zero_offset_rad` as the joint's position when the actuator is
+at zero. `Channel::actuator_angle` computes with the angle the actuator is commanded to when the
+joint is at zero. Someone who measured what the words asked for would have recorded the wrong
+number for every channel that is not inverted, and the command would have been out by twice the
+offset. The words changed and the arithmetic stayed.
+
+**Why it hid.** On an inverted channel both meanings give the same command, and the crate's example
+is an inverted one. No harness record exists yet, so no stored number is affected.
+
+**ROS uses the meaning that was dropped.** An offset taken from a ROS transmission has to be
+converted: `-n * x_off`, with `n` its reduction.

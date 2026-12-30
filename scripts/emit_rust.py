@@ -574,15 +574,22 @@ pub struct Channel {
     /// installed, and **the most common reason a correct model drives a mechanism
     /// into its own end stop**.
     pub inverted: bool,
-    /// The actuator's zero expressed in joint coordinates. Corke names this as a
-    /// distinct ambiguity a DH table cannot carry: a mechanism's zero-angle pose
-    /// and its controller's zero-angle pose are routinely different.
+    /// The angle the actuator is commanded to when the joint is at zero (ADR-0030).
+    /// Corke names this as a distinct ambiguity a DH table cannot carry: a
+    /// mechanism's zero-angle pose and its controller's zero-angle pose are
+    /// routinely different.
+    ///
+    /// A ROS transmission counts its offset the other way, as the joint's position
+    /// when the actuator is at zero: with its reduction `n` and offset `x_off`, this
+    /// is `-n * x_off`.
     pub zero_offset: Option<Radians>,
 }
 
 impl Channel {
     /// Convert a joint value into the angle this actuator should be commanded to,
-    /// applying inversion and zero offset.
+    /// applying inversion and zero offset: `joint + zero_offset`, or
+    /// `-joint + zero_offset` when `inverted`. A joint at zero gives the zero offset
+    /// itself, which is what that field means (ADR-0030).
     ///
     /// Returns [`Radians`], deliberately. A consumer whose wire format is degrees
     /// converts at its own boundary and the conversion is visible in one line:

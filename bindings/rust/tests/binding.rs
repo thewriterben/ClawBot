@@ -370,6 +370,30 @@ fn inversion_and_offset_compose_in_one_place() {
 }
 
 #[test]
+fn the_zero_offset_is_the_command_that_puts_the_joint_at_zero() {
+    // ADR-0030, worked out from the words and not from the formula. This servo is
+    // commanded to 90 degrees when its joint is at zero, so the offset is 90.
+    let offset: Option<Radians> = Some(Degrees(90.0).into());
+    let commanded = |ch: Channel, joint: f64| -> f64 {
+        let command: Degrees = ch.actuator_angle(Degrees(joint).into()).into();
+        command.0
+    };
+
+    // Not inverted: the joint moves 30 degrees on, so the servo moves 30 on.
+    // If the offset were the joint's position when the servo is at zero, the
+    // answers would be -90 and -60.
+    let straight = channel(false, offset);
+    assert!((commanded(straight, 0.0) - 90.0).abs() < 1e-9);
+    assert!((commanded(straight, 30.0) - 120.0).abs() < 1e-9);
+
+    // Inverted: the servo moves 30 back. Both readings agree here, so this half
+    // alone would not notice if the meaning changed.
+    let flipped = channel(true, offset);
+    assert!((commanded(flipped, 0.0) - 90.0).abs() < 1e-9);
+    assert!((commanded(flipped, 30.0) - 60.0).abs() < 1e-9);
+}
+
+#[test]
 fn inverted_is_the_end_stop_bug_made_explicit() {
     // The most common reason a correct model drives a mechanism into its own end
     // stop is that nobody wrote down which way the servo was installed.

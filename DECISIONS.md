@@ -1558,3 +1558,39 @@ Two millimetres - the sum of two `z: 1` stand-ins - formatted exactly like a fac
 **Consequences.** A caller that asked for a pose past a stop got numbers and now gets an error with the reason. A robot with two arms or two fingers needs one more field before anything is derived from it. A follower whose leader is left out stands where its offset puts it, as it already did with the leader set to 0; until now it stood at 0. `fk` and `hold` carry `caveats`, as `reach` does. `tests/test_pose_rule.py` and `tests/test_tool_end.py` hold both rules, and the answers that had to stay as they were.
 
 **And ADR-0028's caution, once more.** ADR-0012's rule for reach stood for four months as a description of code nobody had written. Every check passed, because none of them compares what the code does with what the prose says it does.
+
+---
+
+## ADR-0030 - The zero offset is the angle commanded when the joint is at zero
+
+**Date:** 2026-12-24
+**Status:** accepted (completes ADR-0012 and ADR-0020, which use the field without saying which way it counts)
+
+**Context.** An actuator's zero and its joint's zero are routinely different poses, so a harness channel carries the difference, `zero_offset_rad`. Two different numbers fit that description:
+
+- the actuator's angle when the joint is at zero. The command is then `joint + offset`, or `-joint + offset` when the channel is `inverted`.
+- the joint's position when the actuator is at zero. The command is then `joint - offset`, or `-joint + offset` when `inverted`.
+
+**This repo described the second and computed the first.** The schema said *"The actuator's zero position expressed in joint coordinates"*, and the crate's doc comment said the same. `Channel::actuator_angle` has always added the offset, and the tests here and in Oh-Ben-Claw expect that.
+
+**Why it stayed hidden.** On an inverted channel the two formulas are the same one, and the example in the crate's documentation is inverted. On every other channel they differ by twice the offset. Take a servo that is not inverted and is commanded to 10 degrees when its joint is at 0. The old words ask where the joint is when the servo is at 0, which is -10. With -10 on record, a joint sent to 30 degrees gets the command 20 and stops at 10, and the record looks like any other.
+
+There is no harness record yet, so no stored number is affected.
+
+**Decision.** `zero_offset_rad` is the angle the actuator is commanded to when the joint is at zero. The words change and the arithmetic stays.
+
+- A person can find it at the bench: command the actuator until the joint stands at its zero. The other number needs the actuator at its own zero, which its maker has fixed and the mechanism may not be able to reach. Where a joint cannot reach its own zero either, any known joint angle will do. With 1:1 gearing the offset is the command there minus that angle, or plus it when `inverted`.
+- It goes into a command as it is, whatever the gearing. The other number has to be multiplied by the reduction first.
+- `actuator_angle` is already in use: Oh-Ben-Claw derives its servo limits with it, and new arithmetic would move them.
+
+**Rejected: the other meaning, with the arithmetic changed to fit.** It is what ROS uses, and that is the one point in its favour. ros2_control's `SimpleTransmission` computes `x_a = n (x_j - x_off)`, with the offset *"expressed in joint position coordinates"* ([source](https://github.com/ros-controls/ros2_control/blob/bb84adc1c9e986776f1be34d0e990329c77ea3a8/transmission_interface/include/transmission_interface/simple_transmission.hpp#L62-L72), read 2026-12-24). Setting `x_j = 0` gives the conversion: this repo's number is `-n * x_off`. An offset copied from ROS without it is wrong on every channel that is not inverted, so the schema and the crate both state it.
+
+**What this does not settle.**
+
+- `actuator_angle` does not apply a joint's `gear_ratio`. The one robot record has 1 on both joints.
+- A channel without `zero_offset_rad` is computed as if it were 0. `validate.py` warns about a missing `inverted` and says nothing about a missing offset.
+- An actuator's `travel` counts from the zero its datasheet uses: the TowerPro MG90S record runs from -π/2 to π/2, the XM430 record from 0 to 2π. It can be compared with a commanded angle only when both count from the same zero, and no field says whether they do.
+
+No derivation reads an actuator's `travel` yet, because of the first and the last of these (ADR-0029). Settling the offset changes neither.
+
+**Consequences.** A new test in the crate works its angles out from the words. A servo commanded to 90 degrees at the joint's zero has to go to 120 for a joint at 30, and to 60 when it is inverted. Only the channel that is not inverted can tell the two meanings apart. The older test has such a channel too, but its expected angle was worked out from the formula, so it could not notice that the words said something else.
