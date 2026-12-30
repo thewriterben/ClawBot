@@ -320,40 +320,61 @@ def test_a_mimic_is_exported_in_metres_where_a_joint_slides():
         assert same_numbers(mimic, in_file), (leads, follows, mimic)
 
 
-def test_export_writes_where_a_weight_sits():
-    xml, _ = urdf.export_urdf(exportable_robot())
-    assert '<origin xyz="0.05 0 0.01"/>' in xml       # 50 mm, 10 mm -> metres
+def links_that_say_so(xml: str) -> list:
+    """The links of a file with a note in them that the record gives a weight."""
+    reader = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    return [link.get("name") for link in ET.fromstring(xml, reader).iter("link")
+            if any(part.tag is ET.Comment and "weight" in part.text for part in link)]
 
 
-def test_export_refuses_a_weight_with_no_place():
-    """The file would say the weight sits at the link's own origin, and nobody said so
-    (ADR-0031). A coordinate that is missing is not a zero either."""
-    for at in (None, {}, {"x": 50, "z": 10}):
+def top_of(xml: str) -> str:
+    """What the file says before its robot begins, on one line."""
+    return " ".join(xml[:xml.index("<robot")].split())
+
+
+def test_export_leaves_a_weight_out_and_the_link_says_so():
+    """Beside a weight the format wants an inertia, and a record has none (ADR-0033). A
+    weight that nobody gave a place is left out like any other, and so is one of 0: a
+    reader may count a link without a weight as 1 kg."""
+    for weight in ({"mass_g": 250, "center_of_mass_mm": {"x": 50, "y": 0, "z": 10}},
+                   {"mass_g": 250}, {"mass_g": 250, "center_of_mass_mm": {"x": 50, "z": 10}},
+                   {"mass_g": 0}):
         robot = exportable_robot()
-        for link in robot["links"]:
-            link.update(mass_g=250, center_of_mass_mm=at)
+        robot["links"][1] = {"link_id": "arm", "source": SRC, **weight}
         xml, refusals = urdf.export_urdf(robot)
-        assert xml is None
-        for lid in ("base", "arm"):
-            assert [r for r in refusals if f"link '{lid}'" in r
-                    and "center_of_mass_mm" in r], (lid, at)
+        assert refusals == [], weight
+        assert "<inertial" not in xml and "<mass" not in xml, weight
+        assert links_that_say_so(xml) == ["arm"], weight
+        assert "ADR-0033" in top_of(xml) and "the tool" not in top_of(xml), weight
+        assert urdf.weights_left_out(robot) == ["link 'arm'"], weight
 
 
-def test_only_a_weight_that_pulls_needs_a_place():
-    """A weight of 0 puts no load anywhere, wherever it sits."""
+def test_every_part_with_a_weight_is_named():
+    """The tool as well. The file has no tool, so nothing in it would show that a weight
+    is missing there."""
     robot = exportable_robot()
-    robot["links"][1] = {"link_id": "arm", "part_id": "mechanical/x", "mass_g": 0,
-                         "source": SRC}
-    xml, refusals = urdf.export_urdf(robot)
-    assert refusals == [] and '<mass value="0"/>' in xml
-    back, notes = urdf.import_urdf(write(xml), "exportable")
-    assert back["links"][1]["mass_g"] == 0 and notes == []
+    robot["links"][0]["mass_g"] = 900
+    robot["tool"] = {"offset": {}, "mass_g": 40, "source": SRC}
+    xml, _ = urdf.export_urdf(robot)
+    assert urdf.weights_left_out(robot) == ["link 'base'", "link 'arm'", "the tool"]
+    assert links_that_say_so(xml) == ["base", "arm"]
+    assert "the tool itself is not in this file" in top_of(xml)
 
 
-def test_export_omits_the_inertia_tensor_rather_than_zeroing_it():
-    """Zeros would be a claim about mass distribution nobody made."""
-    xml, _ = urdf.export_urdf(exportable_robot())
-    assert "<mass" in xml and "<inertia " not in xml
+def test_a_file_that_lacks_no_weight_says_nothing_about_weights():
+    robot = exportable_robot()
+    robot["links"][1] = {"link_id": "arm", "source": SRC}
+    robot["tool"] = {"offset": {}}
+    xml, _ = urdf.export_urdf(robot)
+    assert "weight" not in xml.lower() and urdf.weights_left_out(robot) == []
+
+
+def test_a_name_with_two_hyphens_does_not_break_the_file():
+    """`arm--2` is a valid id, and XML allows no `--` inside a comment."""
+    robot = exportable_robot()
+    robot["links"][1]["link_id"] = robot["joints"][0]["child"] = "arm--2"
+    xml, _ = urdf.export_urdf(robot)
+    assert links_that_say_so(xml) == ["arm--2"]
 
 
 def test_export_carries_a_header_saying_provenance_is_lost():
@@ -382,8 +403,9 @@ def test_structure_survives_the_round_trip():
     for k in "xyz":
         assert abs(joint_in["origin"]["xyz_mm"][k]
                    - joint_out["origin"]["xyz_mm"][k]) < 1e-6
-        assert abs(back["links"][1]["center_of_mass_mm"][k]
-                   - original["links"][1]["center_of_mass_mm"][k]) < 1e-6
+    # The weight does not survive. Absent is right here, and a 0 would be a claim.
+    assert original["links"][1]["mass_g"] == 250
+    assert not {"mass_g", "center_of_mass_mm"} & set(back["links"][1])
 
 
 def test_provenance_does_not_survive_the_round_trip():

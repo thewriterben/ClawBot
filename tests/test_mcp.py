@@ -283,6 +283,19 @@ def test_every_tool_that_takes_an_input_is_made_to_refuse():
     assert {tool for tool, _, _ in REFUSED} == takes_input
 
 
+def test_an_export_names_each_part_whose_weight_it_leaves_out():
+    """An assistant that passes the file on can say what is missing in it (ADR-0033)."""
+    server = load()
+    robot = json.loads(BARE)
+    robot["joints"][0]["limits"].update(effort_nm=1, velocity_rad_s=1)
+    robot["links"] = [{"link_id": "base"}, {"link_id": "l", "mass_g": 250}]
+    for tool, named in ((None, ["link 'l'"]),
+                        ({"offset": {}, "mass_g": 0}, ["link 'l'", "the tool"])):
+        with _only_robot(server, json.dumps({**robot, "tool": tool})):
+            answer = server.export_urdf("t")
+        assert answer["verdict"] == "exported" and answer["weights_left_out"] == named
+
+
 def test_an_amount_that_is_not_finite_is_refused():
     """JSON has no such number, so none can stand in the list above. But the SDK reads the
     word "inf" as one, and an infinite tolerance made every point `reachable`."""

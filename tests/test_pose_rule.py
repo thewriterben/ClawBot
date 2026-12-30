@@ -152,13 +152,13 @@ def test_every_harness_record_of_the_robot_counts(cable):
             json.dumps({"robot_id": "planar", "routing": []}), encoding="utf-8")
     assert "cable run 'wrist'" in refusal(arm(), {"j1": .5})
     cable(permits_full_travel=None)
-    assert "'wrist' across joint 'j1': nobody has said" in kin.harness_status("planar")
+    assert "'wrist' across joint 'j1': nobody has said" in kin.harness_status(arm())
 
 
 def test_a_measured_stop_counts_where_the_crossing_was_not_written_down(cable):
     cable(crosses=[], travel_limit=[STOP])
     assert "cable run 'wrist'" in refusal(arm(), {"j1": .5})
-    assert "harness checked" in kin.harness_status("planar")
+    assert "harness checked" in kin.harness_status(arm())
 
 
 def test_a_cable_stops_a_joint_that_turns_without_limits(cable):
@@ -207,16 +207,16 @@ def test_hold_says_what_it_could_not_check():
 
 
 def test_the_cable_line_claims_no_more_than_the_record(cable):
-    assert "harness checked" in kin.harness_status("planar")
+    assert "harness checked" in kin.harness_status(arm())
     cable(permits_full_travel=True)
-    assert "harness checked" in kin.harness_status("planar")
+    assert "harness checked" in kin.harness_status(arm())
     for run, open_joint in (
             ({"permits_full_travel": None}, "j1"),
             ({"permits_full_travel": False}, "j1"),
             ({"crosses": ["j1", "j2"], "travel_limit": [STOP]}, "j2"),
             ({"travel_limit": [{k: v for k, v in STOP.items() if k != "upper_rad"}]}, "j1")):
         cable(**run)
-        line = kin.harness_status("planar")
+        line = kin.harness_status(arm())
         assert "nobody has said" in line and f"'wrist' across joint '{open_joint}'" in line
         assert line.count("across joint") == 1
         assert any(line == c for c in kin.fk_verdict(arm(), {})["caveats"])
@@ -224,11 +224,11 @@ def test_the_cable_line_claims_no_more_than_the_record(cable):
 
 def test_a_record_with_no_cable_across_a_joint_is_not_a_missing_record(cable):
     cable(crosses=[])
-    assert kin.harness_status("planar") == "harness declares no runs crossing joints"
+    assert kin.harness_status(arm()) == "harness declares no runs crossing joints"
     record = kin.ROOT / "data" / "harnesses" / "h.json"
     record.write_text(json.dumps({"robot_id": "planar"}), encoding="utf-8")
-    assert kin.harness_status("planar") == "harness declares no runs crossing joints"
-    assert "no harness record" in kin.harness_status("another")
+    assert kin.harness_status(arm()) == "harness declares no runs crossing joints"
+    assert "no harness record" in kin.harness_status({**arm(), "robot_id": "another"})
 
 
 def test_a_limit_nobody_sourced_refuses_no_pose_and_carries_no_reach():

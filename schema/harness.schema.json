@@ -101,7 +101,7 @@
               "joint_id": { "type": "string" },
               "lower_rad": { "type": "number", "minimum": -12.57, "maximum": 12.57 },
               "upper_rad": { "type": "number", "minimum": -12.57, "maximum": 12.57 },
-              "lower_mm": { "type": "number" },
+              "lower_mm": { "type": "number", "description": "For a prismatic joint. A stop in the unit of the other kind of joint is refused (ADR-0032)." },
               "upper_mm": { "type": "number" },
               "how_determined": { "type": "string", "minLength": 1, "description": "Measured on the assembled mechanism, or taken from a cable-carrier datasheet, or computed from a declared service loop. A figure with no method is indistinguishable from a recalled one." },
               "source": { "$ref": "#/$defs/source" }

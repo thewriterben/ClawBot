@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -189,6 +190,25 @@ def test_a_question_that_can_be_used_is_answered():
 
     can = answered(0, "affordance.py", "t", "--target=0,100,0", "--samples=0")
     assert can["verdict"] == "within-static-bound"
+
+
+def test_an_export_names_each_part_whose_weight_it_leaves_out():
+    """On the error stream, so that what a person saves from the answer is a URDF file."""
+    robot = arm()
+    robot["joints"][0]["limits"]["velocity_rad_s"] = 1
+    for weights, named in (({}, ["link 'l1'", "the tool"]),
+                           ({"link": None}, ["the tool"]), ({"tool": None}, ["link 'l1'"]),
+                           ({"link": None, "tool": None}, [])):
+        asked = json.loads(json.dumps(robot))
+        if "link" in weights:
+            del asked["links"][1]["mass_g"]
+        if "tool" in weights:
+            del asked["tool"]["mass_g"]
+        said = ask(asked, "urdf.py", "export", "t")
+        assert said.returncode == 0 and ET.fromstring(said.stdout).tag == "robot", said
+        notes = [line for line in said.stderr.splitlines() if line.startswith("note: ")]
+        assert notes == [f"note: the weight of {part} is not in this file" for part in named]
+        assert ("ADR-0033" in said.stderr) == bool(named)
 
 
 if __name__ == "__main__":

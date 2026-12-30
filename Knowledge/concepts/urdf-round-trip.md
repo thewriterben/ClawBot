@@ -7,8 +7,11 @@ sources:
   - https://raw.githubusercontent.com/ros/urdfdom/master/urdf_parser/src/joint.cpp (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros-infrastructure/rep/master/rep-0103.rst (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom_headers/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/model.hpp (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros2/common_interfaces/a24bc1fbaed2fca1ffa916ddb61a2a730f529d95/sensor_msgs/msg/JointState.msg (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros2/ros2_documentation/5ff6b51022127957ba0c440292c9f702d3275a9a/source/Capabilities/Simulation/URDF/Building-a-Movable-Robot-Model-with-URDF.rst (retrieved 2026-12-30)
   - ClawBot/schema/robot.schema.json
-  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031)
+  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031, ADR-0032, ADR-0033)
 ---
 
 # The URDF round trip, and what it costs ADR-0005
@@ -47,6 +50,9 @@ There are three ways out and only one is acceptable:
 So URDF export is **partial by construction** — a fully-sourced robot exports, an honest
 incomplete one does not. That is a real limitation and it belongs in the ADR, not here.
 
+A weight stops no export, because there the format can say "unknown": a link needs no
+`<inertial>`. So the weight is left out, and the link says so in the file (ADR-0033).
+
 ## Import: URDF's defaults must not be believed
 
 The mirror problem, and the more dangerous one because it is silent.
@@ -56,6 +62,11 @@ The mirror problem, and the more dangerous one because it is silent.
 - A joint with no `axis` becomes `(1, 0, 0)` with a debug log nobody reads.
 - A mass with no `origin` sits at the link's own origin, and nothing is logged. A weight
   there does not load the joint that moves the link (ADR-0031).
+- `<limit>` names no unit. `effort` is a torque on a joint that turns and a force on one that
+  slides, and `velocity` is in rad/s or in m/s. Nothing in the element says which, so the type of
+  the joint has to (ADR-0032).
+- Links and joints that are no tree can load. urdfdom refuses a file with no root link or with
+  two. It takes a link with two parents, and a ring of joints beside the tree (ADR-0032).
 
 An importer that trusts the parser's output writes plausible values into a repo whose
 entire purpose is refusing them. **The importer must read the XML, not the parsed tree** —
@@ -70,11 +81,12 @@ by the format, not stated by the author.
 | `floating`, `planar` joint types | absent from the enum | **being added** — see the base-frame decision |
 | `mimic` (coupled joints) | no equivalent | **being added** — coupled tree, not a loop |
 | many `visual` / `collision` per link | none | out of scope; geometry is [[opendesigncore]]'s (ADR-0006) |
-| full inertia tensor | `mass_g` and `center_of_mass_mm` | the tensor is needed for dynamics, which ADR-0004 refuses. Record the gap. |
+| full inertia tensor | `mass_g` and `center_of_mass_mm` | the tensor is needed for dynamics, which ADR-0004 refuses. Import keeps the weight and its place, and notes the tensor. Export leaves the weight out, because readers do worse with a weight that has no inertia than with none (ADR-0033) |
 | `safety_controller` soft limits | none | a *second* limit set. Which one binds a derivation is undecided. |
 | `transmission` / `mechanicalReduction` | `actuator_id` + `gear_ratio` | maps, roughly |
 | `dynamics` damping/friction | none | out of scope, and both default to `0` in URDF — the same absence-as-zero trap |
 | lengths in **metres** (REP-103) | millimetres (ADR-0005) | converts; one boundary, one factor of 1000. The `multiplier` of a `mimic` between a joint that slides and one that turns has a length in it too (ADR-0031) |
+| `effort` and `velocity`: N·m and rad/s where the joint turns, N and m/s where it slides | `effort_nm` and `velocity_rad_s`, or `effort_n` and `velocity_mm_s` | converts by the type of the joint (ADR-0032) |
 
 ## The verdict on ADR-0005
 

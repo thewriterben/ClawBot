@@ -73,7 +73,7 @@ def rpy_matrix(r, p, y):
 
 
 def axis_rotation(axis, angle):
-    """Rodrigues. The axis is normalised here; a zero axis is refused by the validator."""
+    """Rodrigues. The axis is normalised here; one of length zero stops in `joint_transform`."""
     x, y, z = axis
     n = math.sqrt(x * x + y * y + z * z)
     x, y, z = x / n, y / n, z / n
@@ -203,12 +203,13 @@ def cables(robot_id: str) -> list[tuple]:
     return found
 
 
-def bounds(limits: dict | None) -> tuple:
-    """(lower, upper), None where nobody has said. A placeholder has not said (ADR-0028)."""
+def bounds(limits: dict | None, joint_type: str | None) -> tuple:
+    """(lower, upper), None where nobody has said. A placeholder has not said (ADR-0028), and
+    neither has a number in the unit of the other kind of joint (ADR-0032)."""
     if not limits or validate.cites_placeholder(limits.get("source")):
         return None, None
-    return (limits.get("lower_rad", limits.get("lower_mm")),
-            limits.get("upper_rad", limits.get("upper_mm")))
+    own = validate.limit_fields(joint_type)
+    return limits.get(own["lower"]), limits.get(own["upper"])
 
 
 def travel(robot: dict) -> dict:
@@ -226,8 +227,9 @@ def travel(robot: dict) -> dict:
         lead, times, plus = follows.get(jid, (jid, 1, 0))
         if lead not in span or not times:
             continue
-        claims = [(bounds(joints[jid].get("limits")), f"the limit of joint '{jid}'")]
-        claims += [(bounds(limit), f"cable run '{run}' across joint '{jid}'")
+        jtype = joints[jid].get("type")
+        claims = [(bounds(joints[jid].get("limits"), jtype), f"the limit of joint '{jid}'")]
+        claims += [(bounds(limit, jtype), f"cable run '{run}' across joint '{jid}'")
                    for run, crossed, limit in runs if crossed == jid]
         for ends, what in claims:
             for side, end in enumerate(ends if times > 0 else ends[::-1]):
@@ -243,10 +245,11 @@ def travel(robot: dict) -> dict:
 def pose_caveats(robot: dict) -> list[str]:
     """What a pose was not checked against, because nobody has said it."""
     unknown = [f"'{j['joint_id']}'" for j in robot.get("joints", [])
-               if j.get("type") in ("revolute", "prismatic") and None in bounds(j.get("limits"))]
+               if j.get("type") in ("revolute", "prismatic")
+               and None in bounds(j.get("limits"), j["type"])]
     said = [f"limits unknown for joint {', '.join(unknown)}: an answer here does not say "
             f"that the robot can take this pose (ADR-0003)"] if unknown else []
-    return said + [harness_status(robot.get("robot_id"))]
+    return said + [harness_status(robot)]
 
 
 def joint_transform(joint: dict, value: float):
@@ -260,14 +263,19 @@ def joint_transform(joint: dict, value: float):
             f"type '{jtype}' has no value determined by the mechanism — its pose "
             f"comes from a localization stack, which this repo does not model (ADR-0009)",
         )
-    axis = joint.get("axis") or {}
-    vec = (axis.get("x", 0.0), axis.get("y", 0.0), axis.get("z", 0.0))
-    if jtype in ("revolute", "continuous"):
-        return mul(origin, axis_rotation(vec, value))
+    if jtype not in validate.NEEDS_AXIS:
+        raise Incomplete(f"joint '{joint['joint_id']}'", f"unknown type '{jtype}'")
+    vec = validate.axis_of(joint)
+    if vec is None:
+        raise Incomplete(
+            f"joint '{joint['joint_id']}'",
+            f"type '{jtype}' and no axis, or one of length zero: nobody has said which way it "
+            f"moves (ADR-0007)",
+        )
     if jtype == "prismatic":
         n = math.sqrt(sum(c * c for c in vec))
         return mul(origin, translation(*(c / n * value for c in vec)))
-    raise Incomplete(f"joint '{joint['joint_id']}'", f"unknown type '{jtype}'")
+    return mul(origin, axis_rotation(vec, value))
 
 
 def refuse_on_placeholder(robot: dict, *scopes: str) -> None:
@@ -394,8 +402,10 @@ def sample_ranges(robot: dict) -> list[tuple]:
         if validate.cites_placeholder(limits.get("source")):
             name = f"the limits of joint '{jid}'"
             raise Incomplete(name, validate.placeholder_detail([name]))
-        if None in bounds(limits):
-            raise Incomplete(f"joint '{jid}'", "limits are present but incomplete")
+        if None in bounds(limits, jtype):
+            wrong = validate.misplaced(limits, jtype)
+            raise Incomplete(f"joint '{jid}'", "limits are present but incomplete" + (
+                f": {validate.misplaced_detail(wrong, jtype)}" if wrong else ""))
 
     ranges, span = [], travel(robot)
     leaders = {lead for lead, _, _ in followers(robot).values()}
@@ -441,15 +451,16 @@ def sample_workspace(robot: dict, samples: int, seed: int) -> list[tuple]:
     return points
 
 
-def harness_status(robot_id: str) -> str:
+def harness_status(robot: dict) -> str:
     """ADR-0012: an unchecked cable run makes reach over-claim, and must say so."""
+    robot_id, joints = robot.get("robot_id"), joint_index(robot)
     runs = routing(robot_id)
     if runs is None:
         return "no harness record: cable routing unknown, so travel may be narrower"
     if not any(run.get("crosses") or run.get("travel_limit") for run in runs):
         return "harness declares no runs crossing joints"
     unsaid = [f"'{run}' across joint '{jid}'" for run, jid, limit in cables(robot_id)
-              if None in bounds(limit)]
+              if None in bounds(limit, joints.get(jid, {}).get("type"))]
     if unsaid:
         return (f"cable run {', '.join(unsaid)}: nobody has said how far the cable lets "
                 f"the joint go, so this over-claims")
@@ -492,7 +503,7 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
         "caveats": [
             "joint-limit result, NOT a collision result: self-collision is not "
             "modelled, so this over-claims (ADR-0003)",
-            harness_status(robot.get("robot_id")),
+            harness_status(robot),
             *narrowed(robot),
         ],
     })
@@ -783,6 +794,15 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                 load += mimic.get("multiplier", 1) * its_load
                 others += [other["joint_id"], *behind_it]
         return load, others
+
+    # A force on a joint that turns is a cap that somebody gave. No torque follows from it, so it
+    # cannot be used, and leaving it out would pass a load that it may forbid (ADR-0032).
+    for joint in robot.get("joints", []):
+        jtype = joint.get("type")
+        if (jtype in ("revolute", "continuous")
+                and (joint.get("limits") or {}).get("effort_n") is not None):
+            return dict(base, verdict="incomplete", missing=f"joint '{joint['joint_id']}'",
+                        detail=validate.misplaced_detail({"effort_n": "effort_nm"}, jtype))
 
     results, binding, not_judged = [], None, []
     bases: list = []                           # ADR-0018: report the weakest basis used

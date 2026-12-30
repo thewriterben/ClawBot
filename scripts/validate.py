@@ -44,6 +44,12 @@ NEEDS_AXIS = {"revolute", "continuous", "prismatic"}
 NEEDS_LIMITS_IN_URDF = {"revolute", "prismatic"}
 UNBOUNDED_BASE = {"floating", "planar"}      # ADR-0009: no meaningful limits
 JOINT_TYPES = {"revolute", "continuous", "prismatic", "fixed", "floating", "planar"}
+# What the four numbers of a limit are measured in, by how the joint moves (ADR-0032). The keys
+# are URDF's names for them.
+TURNS = {"lower": "lower_rad", "upper": "upper_rad",
+         "effort": "effort_nm", "velocity": "velocity_rad_s"}
+SLIDES = {"lower": "lower_mm", "upper": "upper_mm",
+          "effort": "effort_n", "velocity": "velocity_mm_s"}
 
 # ADR-0004: "a rule of thumb applied to stall torque is not a determination -
 # it is a guess wearing a citation." A validator cannot read intent, but these
@@ -140,10 +146,88 @@ def center_of_mass(part: dict) -> dict | None:
     """Where the weight of a link or a tool sits, in the frame the schema names. None when
     nobody said. With a coordinate missing it is no point: absent is never zero (ADR-0031).
     Nor with one that is NaN or infinite, which Python reads from JSON and no load can be
-    worked out from. `hold`, the URDF export and the Rust binding all ask here."""
+    worked out from. `hold` and the Rust binding both ask here."""
     at = part.get("center_of_mass_mm") or {}
     return at if all(isinstance(at.get(k), (int, float)) and abs(at[k]) <= sys.float_info.max
                      for k in "xyz") else None
+
+
+def limit_fields(joint_type: str | None) -> dict[str, str]:
+    """What a limit's four numbers are called on a joint of this type."""
+    return SLIDES if joint_type == "prismatic" else TURNS
+
+
+def misplaced(limits: dict | None, joint_type: str | None) -> dict[str, str]:
+    """The numbers given in the unit of the other kind of joint, each with the field to use
+    instead. Kinematics and the URDF export ask here too: 90 mm on a hinge is not 90 rad, and a
+    force is not a torque (ADR-0025, ADR-0032). A joint that neither turns nor slides has no
+    unit to get wrong."""
+    if joint_type not in NEEDS_AXIS:
+        return {}
+    own = limit_fields(joint_type)
+    other = TURNS if own is SLIDES else SLIDES
+    return {other[key]: own[key] for key in own if (limits or {}).get(other[key]) is not None}
+
+
+def misplaced_detail(wrong: dict[str, str], joint_type: str) -> str:
+    does, does_not = ("slides", "turns") if joint_type == "prismatic" else ("turns", "slides")
+    return (f"{', '.join(wrong)} {'is' if len(wrong) == 1 else 'are'} for a joint that "
+            f"{does_not}, and type '{joint_type}' {does}: use {', '.join(wrong.values())} "
+            f"(ADR-0032)")
+
+
+def axis_of(joint: dict) -> tuple | None:
+    """Which way a joint turns or slides, as the record gives it. None where it gives none, or one
+    of length zero, which points nowhere (ADR-0007). Kinematics and the URDF export ask here."""
+    along = tuple((joint.get("axis") or {}).get(k, 0.0) for k in "xyz")
+    return along if 1e-12 <= math.hypot(*along) < math.inf else None
+
+
+def reached_from(base, joints: list[dict]) -> set:
+    """The link `base` and every link that the joints lead to from there."""
+    below: dict = {}
+    for joint in joints:
+        below.setdefault(joint.get("parent"), []).append(joint.get("child"))
+    reached, frontier = {base}, [base]
+    while frontier:
+        for child in below.get(frontier.pop(), []):
+            if child and child not in reached:
+                reached.add(child)
+                frontier.append(child)
+    return reached
+
+
+def tree_faults(robot: dict) -> list[tuple[str, str]]:
+    """Where links and joints are not one tree from base_link on (ADR-0008): each time the joint at
+    fault, or "" for the robot as a whole, and what is wrong. The URDF import and export ask here."""
+    links = {link.get("link_id") for link in robot.get("links", [])} - {None}
+    base, faults, above = robot.get("base_link"), [], {}
+    if base not in links:
+        faults.append(("", f"base_link '{base}' is not a declared link"))
+    for joint in robot.get("joints", []):
+        jid, child = joint.get("joint_id", "<unnamed>"), joint.get("child")
+        for end in ("parent", "child"):
+            if joint.get(end) not in links:
+                faults.append((jid, f"{end} '{joint.get(end)}' is not a declared link"))
+        if joint.get("parent") == child:
+            faults.append((jid, "parent and child are the same link"))
+        if child in above:
+            faults.append((jid, f"link '{child}' is already the child of joint '{above[child]}'; "
+                                f"two parents is a loop, not a tree (ADR-0008)"))
+        elif child:
+            above[child] = jid
+    if base in links:
+        if base in above:
+            faults.append(("", f"base_link '{base}' is the child of joint '{above[base]}': the "
+                               f"joints lead back to it, which is a loop, not a tree (ADR-0008), "
+                               f"or base_link names the wrong link"))
+        loose = sorted(links - reached_from(base, robot.get("joints", [])), key=str)
+        if loose:
+            faults.append(("", f"{'link' if len(loose) == 1 else 'links'} "
+                               f"{', '.join(map(repr, loose))} {'is' if len(loose) == 1 else 'are'} "
+                               f"not reachable from base_link '{base}' — the graph must be a tree "
+                               f"rooted there"))
+    return faults
 
 
 class Report:
@@ -200,7 +284,7 @@ def check_sources(report: Report, where: str, kind: str, record: dict) -> None:
         if not isinstance(citation, str):
             report.fail(where, f"{what} has a source of the wrong type; "
                                f"schema/{kind}.schema.json has the types")
-        elif not citation:
+        elif not citation.strip():
             report.fail(where, f"{what} has a source with no citation")
         elif cites_placeholder(source):
             report.todo_sources += 1
@@ -291,8 +375,8 @@ def check_robot(path: Path, report: Report) -> dict | None:
             )
 
     base = robot.get("base_link")
-    if base not in links:
-        report.fail(where, f"base_link '{base}' is not a declared link")
+    for jid, fault in tree_faults(robot):
+        report.fail(f"{where} joint '{jid}'" if jid else where, fault)
 
     # Named, it has to be there. Left out, it is the only end; a robot with several gets
     # a warning further down, once the tree is known.
@@ -306,10 +390,14 @@ def check_robot(path: Path, report: Report) -> dict | None:
         if "center_of_mass_mm" in part and center_of_mass(part) is None:
             report.fail(where, f"{name}: center_of_mass_mm needs x, y and z, each a finite number. "
                                f"A coordinate that nobody gave is unknown, not zero (ADR-0031)")
+        # A weight, where it sits and where a tool ends are claims about hardware, a zero
+        # included. A link without a weight and a tool with an empty offset claim nothing.
+        if part.get("offset") or any(part.get(field) is not None
+                                     for field in ("mass_g", "center_of_mass_mm")):
+            require_source(report, where, name, part.get("source"))
 
     # ---- joints
     joints: dict[str, dict] = {}
-    children: dict[str, str] = {}     # child link -> joint that parents it
     for joint in robot.get("joints", []):
         jid = joint.get("joint_id", "<unnamed>")
         jwhere = f"{where} joint '{jid}'"
@@ -321,32 +409,14 @@ def check_robot(path: Path, report: Report) -> dict | None:
         if jtype not in JOINT_TYPES:
             report.fail(jwhere, f"type '{jtype}' is not one of URDF's six")
 
-        for end in ("parent", "child"):
-            lid = joint.get(end)
-            if lid not in links:
-                report.fail(jwhere, f"{end} '{lid}' is not a declared link")
-        if joint.get("parent") == joint.get("child"):
-            report.fail(jwhere, "parent and child are the same link")
-
-        child = joint.get("child")
-        if child in children:
-            report.fail(
-                jwhere,
-                f"link '{child}' is already the child of joint '{children[child]}'; "
-                f"two parents is a loop, not a tree (ADR-0008)",
-            )
-        elif child:
-            children[child] = jid
-
         require_source(report, jwhere, "joint", joint.get("source"))
 
         # axis: required except fixed, and never the zero vector
-        axis = joint.get("axis")
         if jtype in NEEDS_AXIS:
-            if not axis:
+            if not joint.get("axis"):
                 report.fail(jwhere, f"type '{jtype}' requires an axis")
-            elif all(abs(axis.get(k, 0)) < 1e-12 for k in "xyz"):
-                report.fail(jwhere, "axis is the zero vector")
+            elif axis_of(joint) is None:
+                report.fail(jwhere, "axis is the zero vector, or not finite")
 
         # limits
         limits = joint.get("limits")
@@ -366,8 +436,14 @@ def check_robot(path: Path, report: Report) -> dict | None:
                     f"stops. A joint that turns between stops is 'revolute', and what a "
                     f"cable allows goes in the harness record (ADR-0012)",
                 )
+            wrong = misplaced(limits, jtype)
+            if jtype == "continuous":
+                wrong = {f: own for f, own in wrong.items() if f not in stops}
+            if wrong:
+                report.fail(jwhere, f"limits: {misplaced_detail(wrong, jtype)}")
             for f in ("lower_rad", "upper_rad"):
-                check_rad(report, jwhere, f"limits.{f}", limits.get(f))
+                if f not in wrong:
+                    check_rad(report, jwhere, f"limits.{f}", limits.get(f))
             lo, hi = limits.get("lower_rad"), limits.get("upper_rad")
             if lo is not None and hi is not None and lo > hi:
                 report.fail(jwhere, f"limits.lower_rad ({lo}) exceeds upper_rad ({hi})")
@@ -423,32 +499,9 @@ def check_robot(path: Path, report: Report) -> dict | None:
                 break
             seen.add(cur)
 
-    # ---- the tree: nothing above base_link, and every link reachable from it
+    # ---- the ends of the tree: one, or the record says which carries the tool
     if base in links:
-        if base in children:
-            report.fail(
-                where,
-                f"base_link '{base}' is the child of joint '{children[base]}': the joints "
-                f"lead back to it, which is a loop, not a tree (ADR-0008), or base_link "
-                f"names the wrong link",
-            )
-        reached, frontier = {base}, [base]
-        adjacency: dict[str, list[str]] = {}
-        for joint in joints.values():
-            adjacency.setdefault(joint.get("parent"), []).append(joint.get("child"))
-        while frontier:
-            node = frontier.pop()
-            for child in adjacency.get(node, []):
-                if child and child not in reached:
-                    reached.add(child)
-                    frontier.append(child)
-        for orphan in sorted(set(links) - reached):
-            report.fail(
-                where,
-                f"link '{orphan}' is not reachable from base_link '{base}' — "
-                f"the graph must be a tree rooted there",
-            )
-        several = ends(robot, reached)
+        several = ends(robot, reached_from(base, robot.get("joints", [])))
         if len(several) > 1 and not attached:
             report.warn(
                 where,
@@ -855,8 +908,15 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
         for tl in run.get("travel_limit") or []:
             if not (tl.get("how_determined") or "").strip():
                 report.fail(rwhere, "travel_limit has no how_determined (ADR-0012)")
+            jid = tl.get("joint_id")
+            jtype = (model["joints"].get(jid) or {}).get("type") if model else None
+            wrong = misplaced(tl, jtype)
+            if wrong:
+                report.fail(rwhere, f"travel_limit of joint '{jid}': "
+                                    f"{misplaced_detail(wrong, jtype)}")
             for f in ("lower_rad", "upper_rad"):
-                check_rad(report, rwhere, f"travel_limit.{f}", tl.get(f))
+                if f not in wrong:
+                    check_rad(report, rwhere, f"travel_limit.{f}", tl.get(f))
 
 
 # ----------------------------------------------------------------------------- data
@@ -869,25 +929,38 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
     record valid that the other one faults.
     """
     robots: dict[str, dict] = {}
+    actuator_ids: set[str] = set()
     counts = {}
 
-    robot_files = sorted((data / "robots").glob("*.json"))
-    for path in robot_files:
-        try:
-            model = check_robot(path, report)
-            if model:
-                robots[model["robot"].get("robot_id")] = model
-        except (AttributeError, TypeError) as exc:
-            # The schema describes the types, and nothing here looks for a wrong one. It
-            # ends the check of this record, and must not end that of the others.
-            report.fail(path.name, f"the check of this record stopped at a value of the "
-                                   f"wrong type ({exc}); schema/robot.schema.json has "
-                                   f"the types")
-    counts["robot"] = len(robot_files)
+    def each(directory: str, kind: str, check) -> None:
+        """Run `check` on every record of one kind. The schema describes the types, and nothing
+        here looks for a wrong one. It ends the check of its own record, and must not end that
+        of the others."""
+        files = sorted((data / directory).glob("*.json"))
+        for path in files:
+            try:
+                check(path)
+            except UnicodeDecodeError as exc:
+                report.fail(path.name, f"not UTF-8 text: {exc}")
+            except (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError,
+                    ValueError) as exc:
+                report.fail(path.name, f"the check of this record stopped: {exc}. Most likely a "
+                                       f"value is of the wrong type; schema/{kind}.schema.json "
+                                       f"has the types")
+        counts[kind] = len(files)
 
-    actuator_files = sorted((data / "actuators").glob("*.json"))
-    actuator_ids = {a for p in actuator_files if (a := check_actuator(p, report))}
-    counts["actuator"] = len(actuator_files)
+    def robot_in(path: Path) -> None:
+        model = check_robot(path, report)
+        if model:
+            robots[model["robot"].get("robot_id")] = model
+
+    def actuator_in(path: Path) -> None:
+        actuator_id = check_actuator(path, report)
+        if actuator_id:
+            actuator_ids.add(actuator_id)
+
+    each("robots", "robot", robot_in)
+    each("actuators", "actuator", actuator_in)
 
     # every actuator_id a joint names must exist in data/actuators/
     for rid, model in robots.items():
@@ -897,14 +970,8 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
                 report.fail(f"{rid} joint '{jid}'",
                             f"actuator_id '{aid}' is not in data/actuators/")
 
-    for directory, label, checker in (
-        ("assemblies", "assembly", check_assembly),
-        ("harnesses", "harness", check_harness),
-    ):
-        files = sorted((data / directory).glob("*.json"))
-        for path in files:
-            checker(path, report, robots)
-        counts[label] = len(files)
+    each("assemblies", "assembly", lambda path: check_assembly(path, report, robots))
+    each("harnesses", "harness", lambda path: check_harness(path, report, robots))
     return counts
 
 

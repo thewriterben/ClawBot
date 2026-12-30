@@ -1,10 +1,14 @@
 ---
 title: URDF — the XSD and the parser that enforces it
 type: source-summary
-updated: 2026-08-22
+updated: 2026-12-30
 sources:
   - https://raw.githubusercontent.com/ros/urdfdom/master/xsd/urdf.xsd (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros/urdfdom/master/urdf_parser/src/joint.cpp (retrieved 2026-08-22)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/model.cpp (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom_headers/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/link.hpp (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom_headers/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/model.hpp (retrieved 2026-12-30)
 ---
 
 # URDF — the XSD and the parser that enforces it
@@ -51,6 +55,15 @@ under lax processing.
   `upper` is **not** — they default to `0` with only a debug log.
 - A `revolute`, `continuous` or `prismatic` joint with no `axis` **defaults to (1, 0, 0)**
   with a debug log. Not an error.
+- An `<inertial>` with no `<inertia>` logs an error and **does not stop the file**. `parseLink`
+  gives up on that link, and `model.cpp` ignores that it did. The link stays, with its mass and an
+  inertia of zeros, and without its `<visual>` and `<collision>`, which would have been read next.
+  A link with no `<inertial>` at all is read without an error.
+- A joint that names an unknown link is an error, and so are no root link, or two. **A link with
+  two parents is not**, and neither is a ring of joints beside the tree: the check only looks for
+  links that are no joint's child.
+
+The last two were read in the source on 2026-12-30 at the commits named above. Nothing was run.
 
 **Conflict:** the XSD says `limit` is optional; `joint.cpp` refuses to parse a revolute
 joint without one. Both are the same project. Anything reasoning about URDF from the schema

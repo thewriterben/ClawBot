@@ -193,10 +193,14 @@ pub struct JointLimits {
     pub upper: Option<Radians>,
     pub lower_mm: Option<Millimetres>,
     pub upper_mm: Option<Millimetres>,
-    /// Maximum torque the joint may be commanded to produce. Distinct from the
-    /// actuator's continuous torque; a capacity derivation takes the lesser.
+    /// Joints that turn. Maximum torque the joint may be commanded to produce. Distinct from
+    /// the actuator's continuous torque; a capacity derivation takes the lesser.
     pub effort_nm: Option<f64>,
     pub velocity_rad_s: Option<f64>,
+    /// Joints that slide. Maximum force the joint may be commanded to produce, which is not a
+    /// torque (ADR-0032).
+    pub effort_n: Option<f64>,
+    pub velocity_mm_s: Option<f64>,
 }
 
 /// URDF's six joint types (ADR-0009).
@@ -574,6 +578,9 @@ pub struct HarnessTravelLimit {
     pub joint_id: &'static str,
     pub lower: Option<Radians>,
     pub upper: Option<Radians>,
+    /// Joints that slide (ADR-0032).
+    pub lower_mm: Option<Millimetres>,
+    pub upper_mm: Option<Millimetres>,
     pub how_determined: &'static str,
 }
 

@@ -1165,3 +1165,31 @@ origin and logs nothing. Import now leaves the place out and says so, and export
 **A mimic can have a unit.** Between a joint that slides and one that turns, its multiplier has a
 length in it, in metres in URDF and in millimetres here. Import and export copied the number, so
 the motor of an imported rack would have carried a thousandth of its load. Both convert it now.
+
+## [2026-12-30] decision | A joint's numbers are in the unit of how it moves
+
+Source: the code; `JointState.msg` at `a24bc1f`; the ROS 2 URDF tutorial at `5ff6b51`; urdfdom's
+`link.cpp` and `model.cpp` at `bfcf29f` and its headers at `d80638a`. -> ADR-0032
+
+A hinge could have end stops in millimetres. `validate` accepted them, and `fk` and `reach` took
+90 mm as 90 rad. A number in a field of the other kind of joint is refused now.
+
+**One `<limit>`, two units.** URDF's `effort` is a torque on a joint that turns and a force on one
+that slides. The import stored both as a torque. `effort_n` and `velocity_mm_s` are new.
+
+**urdfdom takes files that are no tree.** It looks for one link without a parent, so a link with
+two parents passes. The import now says where links and joints are no tree, and the export writes
+no file.
+
+## [2026-12-30] decision | A URDF file gets no weight without its inertia
+
+Source: the code; urdfdom's `link.cpp` at `bfcf29f`; PyBullet's `UrdfParser.cpp` at `d3afe76`;
+sdformat's `parser_urdf.cc` at `eb8f9aa`. Read, not run. -> ADR-0033
+
+The export wrote a weight and no inertia. urdfdom takes the inertia as zero then, and PyBullet
+refuses the file. A link needs no `<inertial>`, so the export leaves the weight out now. Each link
+concerned says so in the file, and the command line and the MCP server name it.
+
+**A link without a weight is not a link of 0 g.** PyBullet counts it as 1 kg, and the converter of
+Gazebo leaves it out with what hangs on it. So the file asks for weight and inertia before a
+simulation.

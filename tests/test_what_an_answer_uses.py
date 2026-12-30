@@ -224,7 +224,7 @@ def test_a_cable_stops_a_joint_only_with_a_source(data, limit, run, record, know
 def test_full_travel_past_a_cable_is_a_claim_too(data, source, known):
     data("harnesses", robot_id="planar", source=SRC, routing=[cited(
         source, run_id="wrist", crosses=["j1"], permits_full_travel=True)])
-    said = kin.harness_status("planar")
+    said = kin.harness_status(planar_arm())
     assert said.startswith("harness checked") if known else "'wrist' across joint 'j1'" in said
 
 
@@ -238,6 +238,18 @@ def test_an_export_takes_no_limit_that_nobody_sourced():
     # A continuous joint is written without its limits, so they stop nothing.
     robot["joints"][0]["type"] = "continuous"
     assert urdf.export_urdf(robot)[0]
+
+
+def test_a_link_that_nobody_sourced_stops_no_export():
+    """Nothing of a link but its name gets into the file (ADR-0033). `hold` reads its
+    weight, so the same source stops that."""
+    robot = single_joint()
+    robot["joints"][0]["limits"]["velocity_rad_s"] = 1
+    robot["links"][1]["source"] = TODO
+    xml, refusals = urdf.export_urdf(robot)
+    assert refusals == [] and "TODO" not in xml
+    with pytest.raises(kin.Incomplete, match="link 'l1'"):
+        kin.refuse_on_placeholder(robot, "links")
 
 
 # ------------------------------------- a part that hangs on nothing (ADR-0008)
