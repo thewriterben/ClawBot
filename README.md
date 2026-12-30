@@ -2,7 +2,7 @@
 
 Describe a robot once — links, joints, actuators, and where every number came from. Then ask what it can actually reach, and what it can actually hold there.
 
-**Status:** pre-alpha. Four schemas, twenty-nine ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **269 Python tests and 37 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
+**Status:** pre-alpha. Four schemas, thirty ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **269 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
 
 ```
 python scripts/validate.py                     # uncited claims, degrees in _rad, non-trees
@@ -129,10 +129,11 @@ ADR, all of which are advice. In the binding they are compile errors (ADR-0017):
   collapse *nobody checked* into *does not permit* without writing the match arm (ADR-0012).
 
 The crate carries the **control contract** ADR-0010 promised — `Harness`, `Channel`, and the two
-facts no amount of modelling recovers: which way the actuator was installed (`inverted`) and
-where its zero is (`zero_offset`). `Channel::actuator_angle` applies both and **returns
-radians**, so the degrees conversion stays at the consumer's own edge and the whole seam is one
-legible line: `Degrees::from(channel.actuator_angle(target))` (ADR-0020).
+facts no amount of modelling recovers: which way the actuator was installed (`inverted`) and the
+angle it is commanded to when the joint is at zero (`zero_offset`, ADR-0030).
+`Channel::actuator_angle` applies both and **returns radians**, so the degrees conversion stays at
+the consumer's own edge and the whole seam is one legible line:
+`Degrees::from(channel.actuator_angle(target))` (ADR-0020).
 
 Assemblies are deliberately *not* emitted — a DAG of bench steps is for a person, and no runtime
 reads it.

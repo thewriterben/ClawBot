@@ -67,7 +67,7 @@
           "type": "number",
           "minimum": -12.57,
           "maximum": 12.57,
-          "description": "The actuator's zero position expressed in joint coordinates. Corke names this as a distinct source of ambiguity that a DH table cannot carry: the mechanism's zero-angle pose and the controller's zero-angle pose are routinely different. Radians, per ADR-0005 — and note that the consumer most likely to read this field, Oh-Ben-Claw's ServoAngle, is in DEGREES. The conversion happens once, at that boundary, and is named here so it cannot be forgotten quietly (ADR-0010)."
+          "description": "The angle the actuator is commanded to when the joint is at zero (ADR-0030). Corke names this as a distinct source of ambiguity that a DH table cannot carry: the mechanism's zero-angle pose and the controller's zero-angle pose are routinely different. To find it, command the actuator until the joint stands at its zero. A ROS transmission counts its offset the other way, as the joint's position when the actuator is at zero: with its reduction n and offset x_off, this field is -n * x_off. Radians, per ADR-0005 — and note that the consumer most likely to read this field, Oh-Ben-Claw's ServoAngle, is in DEGREES. The conversion happens once, at that boundary, and is named here so it cannot be forgotten quietly (ADR-0010)."
         },
         "source": { "$ref": "#/$defs/source" },
         "note": { "type": "string" }
