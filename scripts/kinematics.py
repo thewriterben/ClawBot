@@ -18,7 +18,8 @@ make an answer true travel inside the answer**, never in documentation
   within tolerance in N draws, and N travels in the verdict.
 * **hold** derives static gravity load per joint from `continuous_torque_nm`, and
   is an upper bound because efficiency, friction and acceleration are not
-  modelled (ADR-0004). The word "upper bound" travels with the number.
+  modelled (ADR-0004). The word "upper bound" travels with the number. A joint that
+  slides is named and not judged: a force holds it, and this works out torques.
 
 Any missing input makes the answer `incomplete` and **names what is missing** —
 never a default that lets the computation proceed. A question that cannot be used
@@ -175,12 +176,14 @@ def resolve_pose(robot: dict, pose: dict) -> dict:
 
 
 def routing(robot_id: str) -> list[dict] | None:
-    """The cable runs in every harness record of this robot. None: it has no record."""
+    """The cable runs in every harness record of this robot, each with the source that
+    answers for it. None: it has no record."""
     found = None
     for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
         doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("robot_id") == robot_id:
-            found = (found or []) + (doc.get("routing") or [])
+            found = (found or []) + [validate.sourced(run, doc)
+                                     for run in doc.get("routing") or []]
     return found
 
 
@@ -188,12 +191,12 @@ def cables(robot_id: str) -> list[tuple]:
     """(run_id, joint_id, travel_limit) for each joint a cable may stop (ADR-0012).
 
     The limit is None where a cable crosses a joint and nobody has said how far it
-    lets that joint go."""
+    lets that joint go. "All the way" on a placeholder has not said it (ADR-0028)."""
     found = []
     for run in routing(robot_id) or []:
-        limits = run.get("travel_limit") or []
+        limits = [validate.sourced(limit, run) for limit in run.get("travel_limit") or []]
         found += [(run["run_id"], limit["joint_id"], limit) for limit in limits]
-        if not run.get("permits_full_travel"):
+        if not run.get("permits_full_travel") or validate.cites_placeholder(run.get("source")):
             said = {limit["joint_id"] for limit in limits}
             found += [(run["run_id"], jid, None)
                       for jid in run.get("crosses") or [] if jid not in said]
@@ -283,8 +286,9 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
     """link_id -> 4x4 pose in the base frame. Every frame here is base-relative.
 
     Each joint places one link. One that leads to a link with a place already closes a
-    loop, and leaving that joint out would answer for a robot nobody described."""
-    refuse_on_placeholder(robot, "joints")
+    loop, and leaving that joint out would answer for a robot nobody described. So would
+    leaving out a link that no joint leads to."""
+    refuse_on_placeholder(robot, "joints", "mimic")
     pose = resolve_pose(robot, pose)
     frames, waiting = {robot["base_link"]: IDENTITY}, robot.get("joints", [])
     while ready := [j for j in waiting if j.get("parent") in frames]:
@@ -297,6 +301,14 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
                                  f"(ADR-0008)")
             frames[child] = mul(frames[joint["parent"]],
                                 joint_transform(joint, pose.get(jid, 0.0)))
+    named = [link["link_id"] for link in robot.get("links", [])]
+    named += [link for joint in waiting for link in (joint.get("parent"), joint.get("child"))]
+    loose = [f"link '{link}'" for link in dict.fromkeys(named) if link not in frames]
+    if loose:
+        raise Incomplete(
+            f"a chain of joints from '{robot['base_link']}' to {', '.join(loose)}",
+            "nothing says where this stands, or what belongs in between. Every link "
+            "hangs on base_link, directly or through others (ADR-0008)")
     return frames
 
 
@@ -337,7 +349,7 @@ def tool_offset_description(robot: dict) -> str:
 def fk_verdict(robot: dict, pose: dict) -> dict:
     """Where every link and the tool sit, or what is missing to say so."""
     try:
-        refuse_on_placeholder(robot, "joints", "tool")
+        refuse_on_placeholder(robot, "joints", "mimic", "tool")
         frames = forward_kinematics(robot, pose)
         tool_mat, _ = tool_matrix(robot, frames)
     except Incomplete as exc:
@@ -468,7 +480,7 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
         "tool_offset": tool_offset_description(robot),
     }
     try:
-        refuse_on_placeholder(robot, "joints", "tool")
+        refuse_on_placeholder(robot, "joints", "mimic", "tool")
         points = sample_workspace(robot, samples, seed)
     except Incomplete as exc:
         return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
@@ -514,22 +526,27 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
 
 def supply_volts(robot_id: str) -> float | None:
     """From the harness, because the supply voltage is a fact about the built machine
-    and the actuator's datasheet cannot know it (ADR-0014)."""
+    and the actuator's datasheet cannot know it (ADR-0014). A placeholder is none."""
     for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
         doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("robot_id") == robot_id:
-            return (doc.get("power") or {}).get("supply_volts")
+            power = validate.sourced(doc.get("power") or {}, doc)
+            if not validate.cites_placeholder(power["source"]):
+                return power.get("supply_volts")
+            return None
     return None
 
 
 def joint_capacity_nm(joint: dict, volts: float | None) -> float:
     """The lesser of what the motor sustains and what the joint is allowed to produce."""
     jid = joint["joint_id"]
-    available = []
+    available, unsourced = [], []
 
     limits = joint.get("limits") or {}
     if limits.get("effort_nm"):
         available.append(limits["effort_nm"])
+        if validate.cites_placeholder(limits.get("source")):
+            unsourced.append(f"the limits of joint '{jid}'")
 
     aid = joint.get("actuator_id")
     if aid:
@@ -549,7 +566,8 @@ def joint_capacity_nm(joint: dict, volts: float | None) -> float:
                 "harness supply voltage",
                 f"actuator '{aid}' publishes continuous torque at "
                 f"{', '.join(str(r['at_volts']) for r in rows)} V and no harness "
-                f"declares power.supply_volts for this robot. Picking a row would be "
+                f"declares power.supply_volts for this robot with a source behind it: "
+                f"{validate.PLACEHOLDER} is none (ADR-0028). Picking a row would be "
                 f"an invisible choice, and picking the lowest 'to be safe' "
                 f"under-reports capacity (ADR-0014).")
         match = [r for r in rows if abs(r["at_volts"] - volts) < 1e-9]
@@ -560,8 +578,13 @@ def joint_capacity_nm(joint: dict, volts: float | None) -> float:
                 f"Interpolation is refused: torque against voltage is approximately "
                 f"linear and 'approximately' is an unsourced model whose output would "
                 f"be indistinguishable from a datasheet value (ADR-0014).")
-        available.append(match[0]["value"] * (joint.get("gear_ratio") or 1))
+        row = validate.sourced(match[0], actuator)
+        available.append(row["value"] * (joint.get("gear_ratio") or 1))
+        if validate.cites_placeholder(row["source"]):
+            unsourced.append(f"actuator '{aid}' at {volts} V")
 
+    if unsourced:
+        raise Incomplete(", ".join(unsourced), validate.placeholder_detail(unsourced))
     if not available:
         raise Incomplete(f"joint '{jid}'",
                          "no actuator_id and no limits.effort_nm — nothing to derive from")
@@ -602,7 +625,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
 
     gravity = (0.0, 0.0, -1.0)                # base frame, z up per REP-103
     try:
-        refuse_on_placeholder(robot, "joints", "links", "tool")
+        refuse_on_placeholder(robot, "joints", "mimic", "links", "tool")
         frames = forward_kinematics(robot, pose)
         tool_mat, carrier = tool_matrix(robot, frames)
     except Incomplete as exc:
@@ -616,7 +639,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     masses = []
     missing_mass = []
     for lid, link in links.items():
-        if lid == robot["base_link"] or lid not in frames:
+        if lid == robot["base_link"]:
             continue
         if link.get("mass_g") is None:
             missing_mass.append(lid)
@@ -635,6 +658,13 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     f"is not obtainable from a part_id or provenance record without "
                     f"resolving them, which this repo does not do (ADR-0006). "
                     f"Absent means the derivation reports incomplete, never zero."))
+
+    # The load on a joint that slides is as real as the load on one that turns, so a joint
+    # nobody checked is named. Passed over, it would read as one that holds.
+    sliding = ", ".join(f"joint '{j['joint_id']}'" for j in robot.get("joints", [])
+                        if j.get("type") == "prismatic")
+    unchecked = (f"not checked: {sliding}. A joint that slides is held by a force, and "
+                 f"this works out torques only, about the joints that turn (ADR-0025)")
 
     results, binding = [], None
     bases: list = []                           # ADR-0018: report the weakest basis used
@@ -685,8 +715,9 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
             binding = row
 
     if not results:
-        return dict(base, verdict="incomplete", missing="revolute joints",
-                    detail="no revolute joint carries a gravity load here")
+        return dict(base, verdict="incomplete", missing=sliding or "revolute joints",
+                    detail=unchecked if sliding else
+                    "no revolute joint carries a gravity load here")
 
     # The weakest basis consumed. Unknown beats model-typical beats this-unit,
     # because the answer is only as specific as its vaguest input (ADR-0018).
@@ -712,9 +743,10 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                                "than actuator data, so no actuator basis applies."),
     }[weakest]
 
-    return dict(
+    holds = all(r["holds"] for r in results)
+    answer = dict(
         base,
-        verdict="holds" if all(r["holds"] for r in results) else "exceeds-capacity",
+        verdict="holds" if holds else "exceeds-capacity",
         bound="STATIC UPPER BOUND",
         bound_note=("gravity load at a held pose. Acceleration, dynamic loading, friction "
                     "and backlash are NOT modelled, so the real capacity is LOWER than "
@@ -731,6 +763,12 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
         binding_joint=binding["joint_id"],
         joints=results,
     )
+    if sliding and holds:
+        del answer["binding_joint"]            # it may be the joint nobody checked
+        answer.update(verdict="incomplete", missing=sliding, detail=unchecked)
+    elif sliding:                              # overloaded, whatever the others can hold
+        answer["caveats"].append(unchecked)
+    return answer
 
 
 # -------------------------------------------------------------------- the question
@@ -771,6 +809,7 @@ def check_pose(robot: dict, pose: dict) -> None:
                          f"does not have")
 
     try:
+        refuse_on_placeholder(robot, "mimic")
         follows, span = followers(robot), travel(robot)
     except Incomplete:
         return  # nothing says where a follower stands: the answer itself says which one

@@ -23,6 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = {"citation": "test fixture"}
+# Every question that needs to know where the parts of the robot are.
+ASKED = (("kinematics.py", "fk", "t"), ("kinematics.py", "reach", "t"),
+         ("kinematics.py", "hold", "t"), ("affordance.py", "t", "--target=100,0,0"))
 
 
 def arm(attached_to="l1") -> dict:
@@ -141,17 +144,29 @@ def test_a_robot_with_two_ends_is_incomplete_until_one_is_named():
     robot = arm()
     robot["links"].append({**robot["links"][1], "link_id": "l2"})
     robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "child": "l2"})
-    asked = (("kinematics.py", "fk", "t"), ("kinematics.py", "reach", "t"),
-             ("kinematics.py", "hold", "t"), ("affordance.py", "t", "--target=100,0,0"))
-    for command in asked:
+    for command in ASKED:
         assert ask(robot, *command).returncode == 0, command
     del robot["tool"]["attached_to"]
-    for command in asked:
+    for command in ASKED:
         answer = ask(robot, *command)
         assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
         verdict = json.loads(answer.stdout)
         assert (verdict["verdict"], verdict["missing"]) == ("incomplete", "tool.attached_to")
         assert "2 ends (l1, l2)" in verdict["detail"]
+
+
+def test_a_part_that_no_joint_leads_to_is_incomplete_and_not_a_crash():
+    """`j3` joins two links to each other, and nothing joins either of them to the rest."""
+    robot = arm()
+    robot["links"] += [{**robot["links"][1], "link_id": link} for link in ("l2", "l3")]
+    robot["joints"].append({**robot["joints"][0], "joint_id": "j3",
+                            "parent": "l2", "child": "l3"})
+    for command in ASKED:
+        answer = ask(robot, *command)
+        assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
+        verdict = json.loads(answer.stdout)
+        assert verdict["verdict"] == "incomplete", command
+        assert verdict["missing"].endswith("from 'base' to link 'l2', link 'l3'"), verdict
 
 
 def test_a_question_that_can_be_used_is_answered():

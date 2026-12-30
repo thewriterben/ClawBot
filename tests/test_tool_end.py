@@ -135,9 +135,10 @@ def test_one_end_needs_no_name():
     assert kin.fk_verdict(record, {})["tool_mm"] == [200, 0, 0]
     record["tool"] = None
     assert kin.fk_verdict(record, {})["tool_mm"] == [100, 0, 0]
-    # A link that no joint holds is not part of the robot, so it is not a second end.
+    # A link that no joint leads to is no second end. Its joint is what is missing, and a
+    # name for the link with the tool would not supply that.
     record["links"].append({"link_id": "loose", "part_id": "mechanical/x", "source": SRC})
-    assert kin.fk_verdict(record, {})["tool_mm"] == [100, 0, 0]
+    assert kin.fk_verdict(record, {})["missing"].endswith("from 'base' to link 'loose'")
 
 
 def test_the_validator_warns_before_anyone_asks():

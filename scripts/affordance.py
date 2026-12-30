@@ -137,12 +137,14 @@ def best_margin(robot: dict, target, payload_g: float, tolerance_mm: float,
     considered, best = reaching[:BEST_POSE_CAP], None
     for pose in considered:
         verdict = kin.hold_verdict(robot, pose, payload_g)
-        if verdict["verdict"] not in ("holds", "exceeds-capacity"):
+        if not verdict.get("joints"):
             continue
         joint = min(verdict["joints"], key=lambda j: j["margin_nm"])
         if best is None or joint["margin_nm"] > best["margin_nm"]:
             best = {"margin_nm": joint["margin_nm"], "joint_id": joint["joint_id"],
                     "pose": {k: round(v, 6) for k, v in sorted(pose.items())}}
+            if verdict["verdict"] == "incomplete":
+                best["not_checked"] = verdict["missing"]
     if best is None:
         return {}
 

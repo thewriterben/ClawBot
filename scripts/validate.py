@@ -78,6 +78,12 @@ def cites_placeholder(source) -> bool:
     return ((source or {}).get("citation") or "").strip().startswith(PLACEHOLDER)
 
 
+def sourced(part: dict, record: dict) -> dict:
+    """`part` with the source that answers for it: its own, or else that of the record
+    around it. An actuator and a harness have to cite only once, at the top."""
+    return {**part, "source": part.get("source") or record.get("source")}
+
+
 def consumed_placeholders(robot: dict, scopes) -> list[str]:
     """Which parts of a robot record a derivation reads, that nobody has sourced.
 
@@ -91,6 +97,15 @@ def consumed_placeholders(robot: dict, scopes) -> list[str]:
     if "joints" in scopes:
         found += [f"joint '{j.get('joint_id')}'" for j in robot.get("joints") or []
                   if cites_placeholder(j.get("source"))]
+    if "mimic" in scopes:
+        found += [f"the mimic of joint '{j.get('joint_id')}'"
+                  for j in robot.get("joints") or []
+                  if cites_placeholder((j.get("mimic") or {}).get("source"))]
+    if "limits" in scopes:
+        found += [f"the limits of joint '{j.get('joint_id')}'"
+                  for j in robot.get("joints") or []
+                  if j.get("type") in NEEDS_LIMITS_IN_URDF
+                  and cites_placeholder((j.get("limits") or {}).get("source"))]
     if "links" in scopes:
         found += [f"link '{l.get('link_id')}'" for l in robot.get("links") or []
                   if cites_placeholder(l.get("source"))]

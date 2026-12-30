@@ -220,7 +220,8 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
     # ADR-0028. A URDF is the most quotable form this repo emits — it goes into
     # a simulator and comes back as a screenshot — so a placeholder reaching one
     # would travel further than any other wrong number here.
-    placeheld = validate.consumed_placeholders(robot, ("joints", "links", "tool"))
+    placeheld = validate.consumed_placeholders(
+        robot, ("joints", "mimic", "limits", "links", "tool"))
     if placeheld:
         refusals.append(validate.placeholder_detail(placeheld))
     for joint in robot.get("joints", []):
