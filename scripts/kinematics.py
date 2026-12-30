@@ -526,18 +526,35 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
 
 def supply_volts(robot_id: str) -> float | None:
     """From the harness, because the supply voltage is a fact about the built machine
-    and the actuator's datasheet cannot know it (ADR-0014). A placeholder is none."""
+    and the actuator's datasheet cannot know it (ADR-0014). A placeholder is none.
+
+    Every harness record of the robot that gives a voltage or drives a joint counts, and
+    `Incomplete` is raised when they do not agree: taking the first of them is the invisible
+    choice ADR-0014 removes. One voltage has to serve every joint. Which record drives
+    which joint is not looked at."""
+    said = {}
     for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
         doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("robot_id") == robot_id:
-            power = validate.sourced(doc.get("power") or {}, doc)
-            if not validate.cites_placeholder(power["source"]):
-                return power.get("supply_volts")
-            return None
-    return None
+        if doc.get("robot_id") != robot_id:
+            continue
+        power = validate.sourced(doc.get("power") or {}, doc)
+        volts = power.get("supply_volts")
+        if volts is not None or doc.get("channels"):
+            said[path.name] = None if validate.cites_placeholder(power["source"]) else volts
+    given = list(said.values())
+    if any(volts != given[0] for volts in given):
+        each = ", ".join(f"{name} gives {'none with a source' if volts is None else f'{volts} V'}"
+                         for name, volts in said.items())
+        raise Incomplete(
+            "harness supply voltage",
+            f"the harness records of this robot do not agree on one supply voltage for all "
+            f"its joints: {each}. Taking one of them would be an invisible choice, and a "
+            f"torque figure is true only at its own voltage (ADR-0014).")
+    return given[0] if given else None
 
 
-def joint_capacity_nm(joint: dict, volts: float | None) -> float:
+def joint_capacity_nm(joint: dict, volts: float | None,
+                      conflict: Incomplete | None = None) -> float:
     """The lesser of what the motor sustains and what the joint is allowed to produce."""
     jid = joint["joint_id"]
     available, unsourced = [], []
@@ -562,7 +579,7 @@ def joint_capacity_nm(joint: dict, volts: float | None) -> float:
                 "nothing else — including good ones. Stall may not feed a capacity "
                 "derivation (ADR-0004), and a fraction of it is a guess.")
         if volts is None:
-            raise Incomplete(
+            raise conflict or Incomplete(
                 "harness supply voltage",
                 f"actuator '{aid}' publishes continuous torque at "
                 f"{', '.join(str(r['at_volts']) for r in rows)} V and no harness "
@@ -607,7 +624,11 @@ def descendants(robot: dict, link_id: str) -> set:
 
 def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     """Static gravity load per joint. An upper bound, and it says so (ADR-0004)."""
-    volts = supply_volts(robot.get("robot_id"))
+    conflict = None
+    try:
+        volts = supply_volts(robot.get("robot_id"))
+    except Incomplete as exc:
+        volts, conflict = None, exc        # said by the first joint that needs a voltage
     base = {
         "robot_id": robot.get("robot_id"),
         "relative_to": robot["base_link"],
@@ -658,6 +679,12 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     f"is not obtainable from a part_id or provenance record without "
                     f"resolving them, which this repo does not do (ADR-0006). "
                     f"Absent means the derivation reports incomplete, never zero."))
+    if tool and tool.get("mass_g") is None:
+        return dict(
+            base, verdict="incomplete", missing="tool mass",
+            detail=("the tool has no mass_g. A weight can put load on a joint or take load "
+                    "off it, so absent is never zero. A tool that is only a point, with no "
+                    "weight of its own, says 0."))
 
     # The load on a joint that slides is as real as the load on one that turns, so a joint
     # nobody checked is named. Passed over, it would read as one that holds.
@@ -677,7 +704,7 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
             bases.append((actuator.get("gearbox") or {}).get("basis")
                          or actuator.get("basis"))
         try:
-            capacity = joint_capacity_nm(joint, volts)
+            capacity = joint_capacity_nm(joint, volts, conflict)
         except Incomplete as exc:
             return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
 
@@ -694,9 +721,10 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
         norm = math.sqrt(sum(c * c for c in axis_base)) or 1.0
         axis_base = tuple(c / norm for c in axis_base)
 
-        # Torque about the joint axis is n . (r x F). Anything NOT below this joint
+        # Torque about the joint axis is n . (r x F). Weights on its two sides pull against
+        # each other, so the sign stays until all are added. Anything NOT below this joint
         # is carried by the structure above it and does not load it.
-        load_nm = 0.0
+        torque_nm = 0.0
         for lid, point, mass_g in masses:
             if lid not in below:
                 continue
@@ -705,7 +733,8 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
             cross = (r[1] * force[2] - r[2] * force[1],
                      r[2] * force[0] - r[0] * force[2],
                      r[0] * force[1] - r[1] * force[0])
-            load_nm += abs(sum(axis_base[i] * cross[i] for i in range(3)))
+            torque_nm += sum(axis_base[i] * cross[i] for i in range(3))
+        load_nm = abs(torque_nm)
         margin = capacity - load_nm
         row = {"joint_id": jid, "capacity_nm": round(capacity, 4),
                "static_load_nm": round(load_nm, 4), "margin_nm": round(margin, 4),
