@@ -60,7 +60,8 @@ for a joint it does not mention, and so is an empty one.
 
 A verdict of `incomplete` or `refused` is an answer, not an error. A robot with several ends whose
 record does not say which one carries the tool gets `incomplete`, with `tool.attached_to` under
-`missing` (ADR-0029).
+`missing` (ADR-0029). `hold` answers the same way for a link with a weight and no
+`center_of_mass_mm`, with `link centre of mass` under `missing` (ADR-0031).
 
 ## Sample counts are clamped, and the clamp is reported
 

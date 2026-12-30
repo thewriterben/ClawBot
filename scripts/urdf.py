@@ -11,7 +11,8 @@ absence does not.
 
 **Import reads the XML, never the parsed tree.** `urdfdom` fills in a missing
 `lower`/`upper` with `0` and a missing `axis` with `(1, 0, 0)`, both with only a
-debug log. An importer built on that parser cannot be correct however carefully it
+debug log. A mass with no `origin` it puts at the link's own, with no log at all
+(ADR-0031). An importer built on that parser cannot be correct however carefully it
 is written, because the parse is where absence is destroyed. So this walks the
 document with `xml.etree` and an attribute that is not present imports as absent.
 Where the format would have supplied a value, the citation says so.
@@ -22,7 +23,8 @@ is fatal. A ClawBot record in exactly the state ADR-0003 exists to handle —
 travel nobody has sourced — therefore has no valid URDF at all. Emitting a zero
 would manufacture a physical claim. So export is **partial by construction**: a
 fully-sourced robot exports, an honest incomplete one does not, and the failure
-names every joint responsible rather than the first.
+names every joint responsible rather than the first. A link with a mass and no
+centre of mass is refused the same way (ADR-0031).
 
 Lengths convert at exactly one place: URDF is metres (REP-103), this repo is
 millimetres (ADR-0005). Stdlib only.
@@ -62,6 +64,12 @@ def floats(text: str | None, count: int = 3) -> list | None:
 
 # ------------------------------------------------------------------------ import
 
+def in_record(joint_type: str | None) -> float:
+    """What a joint's value in URDF is multiplied by to be one in a record. A slide is in
+    metres there and in millimetres here, and an angle is in radians in both."""
+    return MM_PER_M if joint_type == "prismatic" else 1.0
+
+
 def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
     tree = ET.parse(path)
     root = tree.getroot()
@@ -85,6 +93,18 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         if mass is not None and mass.get("value") is not None:
             # URDF mass is kilograms (REP-103); this repo is grams.
             link["mass_g"] = float(mass.get("value")) * 1000.0
+            # THE SAME RULE AS FOR A LIMIT. A missing origin is the link's own to urdfdom,
+            # and a weight there does not load the joint that moves the link. Here it is
+            # absent (ADR-0031).
+            origin = inertial.find("origin")
+            xyz = floats(origin.get("xyz")) if origin is not None else None
+            if xyz is not None:
+                link["center_of_mass_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
+            elif link["mass_g"]:
+                notes.append(f"link '{link['link_id']}': a mass, and no <origin xyz> to say "
+                             f"where it sits; imported as unknown, not as zero. urdfdom puts "
+                             f"a mass with no <origin> at the link's own, and logs nothing "
+                             f"(ADR-0031)")
         # No part_id, make or provenance_ref: URDF does not carry one, and
         # inventing a `make` box from a <visual> mesh would be a fabricated size.
         note = []
@@ -92,13 +112,15 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             note.append("URDF carried visual/collision geometry, which is not "
                         "imported: geometry is OpenDesignCore's (ADR-0006)")
         if inertial is not None and inertial.find("inertia") is not None:
-            note.append("URDF carried a full inertia tensor; only mass is modelled "
-                        "here, because ADR-0004 stops at static gravity load")
+            note.append("URDF carried a full inertia tensor; only the mass and its "
+                        "centre are modelled here, because ADR-0004 stops at static "
+                        "gravity load")
         if note:
             link["note"] = ". ".join(note)
         links.append(link)
 
     joints = []
+    types = {slugify(e.get("name", "")): e.get("type", "") for e in root.findall("joint")}
     for element in root.findall("joint"):
         name = element.get("name", "")
         jtype = element.get("type", "")
@@ -171,11 +193,15 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
 
         mimic = element.find("mimic")
         if mimic is not None:
-            joint["mimic"] = {"joint": slugify(mimic.get("joint", ""))}
-            if mimic.get("multiplier") is not None:
-                joint["mimic"]["multiplier"] = float(mimic.get("multiplier"))
+            lead = slugify(mimic.get("joint", ""))
+            joint["mimic"] = {"joint": lead}
+            # Between a slide and an angle the multiplier has a length in it, and an absent
+            # one is 1 m per radian there and 1 mm per radian here. So it is written out.
+            ratio = in_record(jtype) / in_record(types.get(lead))
+            if mimic.get("multiplier") is not None or ratio != 1:
+                joint["mimic"]["multiplier"] = float(mimic.get("multiplier", 1)) * ratio
             if mimic.get("offset") is not None:
-                joint["mimic"]["offset"] = float(mimic.get("offset"))
+                joint["mimic"]["offset"] = float(mimic.get("offset")) * in_record(jtype)
 
         if element.find("safety_controller") is not None:
             notes.append(f"joint '{jid}': <safety_controller> soft limits present and "
@@ -224,6 +250,12 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         robot, ("joints", "mimic", "limits", "links", "tool"))
     if placeheld:
         refusals.append(validate.placeholder_detail(placeheld))
+    for link in robot.get("links", []):
+        if link.get("mass_g") and validate.center_of_mass(link) is None:
+            refusals.append(
+                f"link '{link['link_id']}': a mass_g and no center_of_mass_mm with x, y and "
+                f"z. urdfdom puts a mass with no <origin> at the link's own origin, which "
+                f"nobody established (ADR-0031)")
     for joint in robot.get("joints", []):
         jid, jtype = joint["joint_id"], joint.get("type")
         if jtype not in NEEDS_LIMIT:
@@ -254,11 +286,16 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         element = ET.SubElement(root, "link", {"name": link["link_id"]})
         if link.get("mass_g") is not None:
             inertial = ET.SubElement(element, "inertial")
+            centre = validate.center_of_mass(link)
+            if centre is not None:
+                ET.SubElement(inertial, "origin", {
+                    "xyz": " ".join(f"{centre[k] / MM_PER_M:.9g}" for k in "xyz")})
             ET.SubElement(inertial, "mass",
                           {"value": f"{link['mass_g'] / 1000.0:.9g}"})
             # No <inertia>: this repo does not carry a tensor, and zeros would be
             # a claim about mass distribution nobody made.
 
+    types = {joint["joint_id"]: joint["type"] for joint in robot.get("joints", [])}
     for joint in robot.get("joints", []):
         element = ET.SubElement(root, "joint", {"name": joint["joint_id"],
                                                 "type": joint["type"]})
@@ -292,10 +329,12 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         if joint.get("mimic"):
             mimic = joint["mimic"]
             attrs = {"joint": mimic["joint"]}
-            if mimic.get("multiplier") is not None:
-                attrs["multiplier"] = f"{mimic['multiplier']:.9g}"
+            times = mimic.get("multiplier")
+            ratio = in_record(types.get(mimic["joint"])) / in_record(joint["type"])
+            if times is not None or ratio != 1:
+                attrs["multiplier"] = f"{(1 if times is None else times) * ratio:.9g}"
             if mimic.get("offset") is not None:
-                attrs["offset"] = f"{mimic['offset']:.9g}"
+                attrs["offset"] = f"{mimic['offset'] / in_record(joint['type']):.9g}"
             ET.SubElement(element, "mimic", attrs)
 
     xml = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")

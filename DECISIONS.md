@@ -1594,3 +1594,59 @@ There is no harness record yet, so no stored number is affected.
 No derivation reads an actuator's `travel` yet, because of the first and the last of these (ADR-0029). Settling the offset changes neither.
 
 **Consequences.** A new test in the crate works its angles out from the words. A servo commanded to 90 degrees at the joint's zero has to go to 120 for a joint at 30, and to 60 when it is inverted. Only the channel that is not inverted can tell the two meanings apart. The older test has such a channel too, but its expected angle was worked out from the formula, so it could not notice that the words said something else.
+
+---
+
+## ADR-0031 - A weight counts where it sits, and a motor carries every joint it moves
+
+**Date:** 2026-12-30
+**Status:** accepted (completes ADR-0004, which says that a load depends on the pose, and ADR-0008, which couples two joints and does not say whose motor carries them)
+
+**Context.** `hold` rested on two assumptions that nobody had made on purpose. The numbers below come from trial robots that describe no hardware.
+
+**Where a weight sits.** The weight of a link was counted at the origin of the link's own frame, which is at its own joint. The weight of the tool was counted at the tool point. No schema text and no answer said so.
+
+- A link of 1 kg whose weight sits 100 mm out: `hold` put 0 N·m on the link's own joint, and it is 0.98. A joint that may use 0.1 N·m got the answer `holds`.
+- A gripper of 0.5 kg whose weight sits 60 mm out and whose tool point is 150 mm out: `hold` put 0.74 N·m on the joint, and it is 0.29. A joint that may use 0.5 N·m got the answer `exceeds-capacity`.
+
+**Whose motor carries it.** A joint that follows another (`mimic`) is moved by the motor of the joint it follows. `hold` counted at a joint only the weights below that joint, and asked the joint that follows for a motor of its own. Take a forearm on an upper arm of 100 mm, with 1 kg at 200 mm from the elbow, and a linkage from the shoulder to the elbow.
+
+| The elbow turns | `hold` at the shoulder | the shoulder's motor carries |
+|---|---|---|
+| back as far as the shoulder turns (`multiplier: -1`), so the forearm stays level | 2.94 N·m | 0.98 N·m |
+| on as far as the shoulder turns (`multiplier: 1`) | 2.94 N·m | 4.90 N·m |
+
+So each of the two assumptions could give a wrong `holds` and a wrong `exceeds-capacity`. ADR-0015 rests on the second being certain.
+
+**Decision, for a weight.** `center_of_mass_mm` says where a weight sits.
+
+- On a link it is a point in the link's own frame. On the tool it is a point in the frame that the tool's `offset` is measured in, the one of the link it is attached to.
+- A link's `mass_g` is the link with everything bolted to it, motors included, and the point is the centre of all that. `hold` adds no actuator's own weight to it.
+- `hold` answers `incomplete` for a weight above zero without this point, and names the link and the field. A coordinate that is missing makes the point missing: absent is never zero. A weight of 0 needs no point.
+- A payload is not part of the robot, so no record can say where its weight sits. It is counted at the tool point, and the answer says so.
+
+**Decision, for a linkage.** A motor carries the load of its own joint, and of every joint that follows it, times the `multiplier`, through any chain. The signs stay until all are added, because a linkage can take load off a motor as well as put it on. This is the work the motor does per radian that it turns.
+
+- The row of the joint that leads names the joints it `carries`.
+- A joint that follows needs no motor and is not asked for one. If it has a `limits.effort_nm` of its own, its load is held against that.
+- A joint that follows and names an `actuator_id` makes the answer `incomplete`. An `actuator_id` is a kind of motor and not one unit, so the record does not say whether one motor moves both joints, two share the work, or two are only kept in step by software. One motor is named once, on the joint that leads. Where each joint has its own motor and nothing joins the two, the `mimic` does not belong in the record.
+- A `mimic` knows its joint by name only. If two joints share a name and any joint follows another, the answer is `incomplete`. `validate.py` refuses such a record anyway.
+- A joint that slides is still not judged (ADR-0025), and neither is a joint that follows one. A joint that slides and follows one that turns is now counted, at the motor of the one that turns.
+
+**Decision, for URDF.** `<inertial><origin xyz>` is the same point in metres, so it is read and written. When it is missing, urdfdom puts the weight at the link's own origin ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp#L269-L279), read 2026-12-30). That is an absence turned into a number, which ADR-0007 refuses in both directions: an import leaves the point out and says so, and an export refuses a link that has a weight and no point.
+
+The `multiplier` of a `mimic` between a joint that slides and one that turns has a length in it, which URDF counts in metres and a record in millimetres. Import and export copied the number, so a rack that moves 10 mm per radian was read as 0.01 mm per radian, and its motor would have carried a thousandth of the load. Both convert it now, and the `offset` of a joint that slides. A `multiplier` that is absent means 1 in both, but 1 m per radian there and 1 mm per radian here, so it is written out.
+
+**Rejected: assume the middle of the link.** A record does not say where a link ends, and a motor bolted to one end of a printed arm moves the centre towards it. The number would look measured.
+
+**Rejected: keep the old places and add a caveat.** A caveat states the conditions under which an answer is right. For a weight taken to be at its own joint there are none, unless it does sit there, and that can now be written down (ADR-0028 has the same reason).
+
+**Rejected: read an `actuator_id` on both joints as one motor.** If there are two motors and they share the work, the answer could be `exceeds-capacity` for a robot that holds.
+
+**What this does not settle.**
+
+- The linkage itself. The load passes through it without loss, and nothing checks whether its rods and pins are strong enough. The answer says so.
+- Two motors that share one load. No field says how they share it.
+- The weight in an exported URDF file. urdfdom also wants an `<inertia>` in every `<inertial>` ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp#L303-L308)), and this repo has no tensor to write there.
+
+**Consequences.** A record that gives a weight has to say where it sits before `hold` gives a verdict. No robot in `data/` gives one, so no answer about a real robot changes. The Rust `Link` has the field too, and a caller that builds a `Link` by hand has to give it. The tests work their numbers out by hand, and compare the load at a leading joint with the work of turning it.

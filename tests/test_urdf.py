@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import kinematics  # noqa: E402
 import urdf  # noqa: E402
 
 SRC = {"citation": "test fixture"}
@@ -39,7 +41,7 @@ def exportable_robot() -> dict:
         "base_link": "base",
         "links": [{"link_id": "base", "part_id": "mechanical/x", "source": SRC},
                   {"link_id": "arm", "part_id": "mechanical/x", "mass_g": 250,
-                   "source": SRC}],
+                   "center_of_mass_mm": {"x": 50, "y": 0, "z": 10}, "source": SRC}],
         "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base",
                     "child": "arm",
                     "origin": {"xyz_mm": {"x": 100, "y": 0, "z": 50}},
@@ -141,6 +143,36 @@ def test_geometry_and_inertia_are_not_imported_but_are_flagged():
     assert "make" not in robot["links"][0]        # no fabricated size_mm
 
 
+def test_a_weight_is_imported_with_its_place():
+    """The `origin` of an `inertial` is where the weight sits, in metres (ADR-0031)."""
+    robot, notes = imported("""
+      <robot name="r">
+        <link name="base">
+          <inertial><origin xyz="0.1 0 -0.02"/><mass value="0.25"/></inertial>
+        </link>
+      </robot>""")
+    assert robot["links"][0]["mass_g"] == 250
+    assert robot["links"][0]["center_of_mass_mm"] == {"x": 100, "y": 0, "z": -20}
+    assert notes == []
+
+
+def test_a_weight_with_no_place_imports_as_unknown_not_as_the_joint():
+    """urdfdom puts it at the link's own origin and logs nothing. There it would not load
+    the joint that moves the link, so `hold` could say `holds` for a joint that does not."""
+    for origin in ("", '<origin rpy="0 0 0"/>', '<origin xyz="0.1 0"/>'):
+        robot, notes = imported(f"""
+          <robot name="r">
+            <link name="base"/>
+            <link name="arm"><inertial>{origin}<mass value="0.25"/></inertial></link>
+            <joint name="j1" type="fixed">
+              <parent link="base"/><child link="arm"/>
+            </joint>
+          </robot>""")
+        arm = robot["links"][1]
+        assert arm["mass_g"] == 250 and "center_of_mass_mm" not in arm, origin
+        assert [n for n in notes if "link 'arm'" in n and "unknown" in n], origin
+
+
 def test_mimic_survives_import():
     robot, _ = imported("""
       <robot name="r">
@@ -157,6 +189,59 @@ def test_mimic_survives_import():
       </robot>""")
     mimic = robot["joints"][1]["mimic"]
     assert mimic["joint"] == "left" and mimic["multiplier"] == -1.0
+
+
+def coupled(leads: str, follows: str, mimic: dict) -> str:
+    """Two joints on one base. The one that follows comes first in the file, which URDF allows."""
+    def joint(name, kind, axis, inside=""):
+        return (f'<joint name="{name}" type="{kind}"><parent link="base"/>'
+                f'<child link="{name}-part"/><axis xyz="{axis}"/>'
+                f'<limit lower="-1" upper="1" effort="1" velocity="1"/>{inside}</joint>')
+    numbers = " ".join(f'{key}="{value}"' for key, value in mimic.items())
+    return ('<robot name="r"><link name="base"/><link name="pinion-part"/><link name="rack-part"/>'
+            + joint("rack", follows, "0 0 1", f'<mimic joint="pinion" {numbers}/>')
+            + joint("pinion", leads, "0 1 0") + "</robot>")
+
+
+COUPLINGS = [
+    # the joint that leads, the one that follows, in the file (m, rad), in the record (mm, rad)
+    ("revolute", "prismatic", {"multiplier": .01, "offset": .002}, {"multiplier": 10, "offset": 2}),
+    ("prismatic", "revolute", {"multiplier": 100, "offset": .5}, {"multiplier": .1, "offset": .5}),
+    ("prismatic", "prismatic", {"multiplier": -1.7, "offset": .002}, {"multiplier": -1.7, "offset": 2}),
+    ("continuous", "revolute", {"multiplier": -2, "offset": .5}, {"multiplier": -2, "offset": .5}),
+    ("prismatic", "prismatic", {}, {}),
+]
+
+
+def same_numbers(mimic: dict, wanted: dict) -> bool:
+    numbers = {key: float(value) for key, value in mimic.items() if key != "joint"}
+    return (mimic["joint"] == "pinion" and numbers.keys() == wanted.keys()
+            and all(abs(numbers[key] - wanted[key]) < 1e-9 for key in wanted))
+
+
+def test_a_mimic_is_imported_in_millimetres_where_a_joint_slides():
+    """Absent, a multiplier means 1 in both. Between a joint that turns and one that slides
+    that is 1 m per radian in the file, so the record has to say 1000."""
+    absent = ("revolute", "prismatic", {}, {"multiplier": 1000})
+    for leads, follows, in_file, in_record in [*COUPLINGS, absent]:
+        robot, _ = imported(coupled(leads, follows, in_file))
+        mimic = robot["joints"][0]["mimic"]
+        assert same_numbers(mimic, in_record), (leads, follows, mimic)
+
+
+def test_a_rack_read_from_a_file_loads_its_pinion():
+    """1 kg goes up 10 mm per radian, so the pinion holds 9.80665 N on 0.01 m. In metres the
+    pinion would seem to carry a thousandth of it, and `hold` would say `holds` (ADR-0031)."""
+    robot, _ = imported(coupled("revolute", "prismatic", {"multiplier": .01}))
+    for link in robot["links"]:
+        link.update(mass_g=0)
+    nowhere = {"x": 0, "y": 0, "z": 0}
+    robot["links"][2].update(mass_g=1000, center_of_mass_mm=nowhere)
+    robot["tool"] = {"offset": {"xyz_mm": nowhere}, "attached_to": "rack-part", "mass_g": 0,
+                     "source": SRC}
+    assert kinematics.fk_verdict(robot, {"pinion": 1})["tool_mm"] == [0, 0, 10]
+    (row,) = kinematics.hold_verdict(robot, {}, 0)["joints"]
+    assert row["static_load_nm"] == .0981 and row["carries"] == ["rack"]
 
 
 def test_safety_controller_is_flagged_as_a_second_limit_set():
@@ -223,6 +308,48 @@ def test_export_writes_metres():
     assert 'xyz="0.1 0 0.05"' in xml       # 100 mm, 50 mm -> metres
 
 
+def test_a_mimic_is_exported_in_metres_where_a_joint_slides():
+    """Absent, it is 1 mm per radian in the record, and the file has to say 0.001."""
+    absent = ("revolute", "prismatic", {"multiplier": .001}, {})
+    for leads, follows, in_file, in_record in [*COUPLINGS, absent]:
+        robot, _ = imported(coupled(leads, follows, {}))
+        robot["joints"][0]["mimic"] = {"joint": "pinion", **in_record}
+        xml, refusals = urdf.export_urdf(robot)
+        assert refusals == []
+        mimic = ET.fromstring(xml).find(".//mimic").attrib
+        assert same_numbers(mimic, in_file), (leads, follows, mimic)
+
+
+def test_export_writes_where_a_weight_sits():
+    xml, _ = urdf.export_urdf(exportable_robot())
+    assert '<origin xyz="0.05 0 0.01"/>' in xml       # 50 mm, 10 mm -> metres
+
+
+def test_export_refuses_a_weight_with_no_place():
+    """The file would say the weight sits at the link's own origin, and nobody said so
+    (ADR-0031). A coordinate that is missing is not a zero either."""
+    for at in (None, {}, {"x": 50, "z": 10}):
+        robot = exportable_robot()
+        for link in robot["links"]:
+            link.update(mass_g=250, center_of_mass_mm=at)
+        xml, refusals = urdf.export_urdf(robot)
+        assert xml is None
+        for lid in ("base", "arm"):
+            assert [r for r in refusals if f"link '{lid}'" in r
+                    and "center_of_mass_mm" in r], (lid, at)
+
+
+def test_only_a_weight_that_pulls_needs_a_place():
+    """A weight of 0 puts no load anywhere, wherever it sits."""
+    robot = exportable_robot()
+    robot["links"][1] = {"link_id": "arm", "part_id": "mechanical/x", "mass_g": 0,
+                         "source": SRC}
+    xml, refusals = urdf.export_urdf(robot)
+    assert refusals == [] and '<mass value="0"/>' in xml
+    back, notes = urdf.import_urdf(write(xml), "exportable")
+    assert back["links"][1]["mass_g"] == 0 and notes == []
+
+
 def test_export_omits_the_inertia_tensor_rather_than_zeroing_it():
     """Zeros would be a claim about mass distribution nobody made."""
     xml, _ = urdf.export_urdf(exportable_robot())
@@ -255,6 +382,8 @@ def test_structure_survives_the_round_trip():
     for k in "xyz":
         assert abs(joint_in["origin"]["xyz_mm"][k]
                    - joint_out["origin"]["xyz_mm"][k]) < 1e-6
+        assert abs(back["links"][1]["center_of_mass_mm"][k]
+                   - original["links"][1]["center_of_mass_mm"][k]) < 1e-6
 
 
 def test_provenance_does_not_survive_the_round_trip():

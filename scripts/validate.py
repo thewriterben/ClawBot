@@ -136,6 +136,16 @@ def ends(robot: dict, reached) -> list[str]:
     return sorted(lid for lid in reached if lid not in parents)
 
 
+def center_of_mass(part: dict) -> dict | None:
+    """Where the weight of a link or a tool sits, in the frame the schema names. None when
+    nobody said. With a coordinate missing it is no point: absent is never zero (ADR-0031).
+    Nor with one that is NaN or infinite, which Python reads from JSON and no load can be
+    worked out from. `hold`, the URDF export and the Rust binding all ask here."""
+    at = part.get("center_of_mass_mm") or {}
+    return at if all(isinstance(at.get(k), (int, float)) and abs(at[k]) <= sys.float_info.max
+                     for k in "xyz") else None
+
+
 class Report:
     """Failures block; warnings are findings a human should look at."""
 
@@ -289,6 +299,13 @@ def check_robot(path: Path, report: Report) -> dict | None:
     attached = (robot.get("tool") or {}).get("attached_to")
     if attached is not None and attached not in links:
         report.fail(where, f"tool.attached_to '{attached}' is not a declared link")
+
+    # Left out, it is `hold` that says so, when a load is asked for. Half given is wrong.
+    parts = [(f"link '{link.get('link_id')}'", link) for link in robot.get("links", [])]
+    for name, part in [*parts, ("the tool", robot.get("tool") or {})]:
+        if "center_of_mass_mm" in part and center_of_mass(part) is None:
+            report.fail(where, f"{name}: center_of_mass_mm needs x, y and z, each a finite number. "
+                               f"A coordinate that nobody gave is unknown, not zero (ADR-0031)")
 
     # ---- joints
     joints: dict[str, dict] = {}

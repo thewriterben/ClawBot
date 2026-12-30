@@ -105,7 +105,8 @@ def test_the_load_hangs_on_the_named_end():
     """1 kg at 100 mm is 0.980665 N.m on that arm's own joint, and nothing on the other's."""
     for link, other in (("left", "right"), ("right", "left")):
         for mass_g, payload_g in ((1000, 0), (0, 1000)):
-            tool = dict(PROBE, attached_to=link, mass_g=mass_g)
+            tool = dict(PROBE, attached_to=link, mass_g=mass_g,
+                        center_of_mass_mm=PROBE["offset"]["xyz_mm"])
             rows = kin.hold_verdict(two_arms(tool), {}, payload_g)["joints"]
             assert {row["joint_id"]: row["static_load_nm"] for row in rows} == {
                 f"j-{link}": 0.9807, f"j-{other}": 0}

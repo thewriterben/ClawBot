@@ -37,6 +37,7 @@
         "attached_to": { "type": "string", "description": "link_id of the flange this tool bolts to. May be left out while the robot has one end, and is then that end. With several, such as two arms or two fingers, it has to be named, and until it is, kinematics, reach and capacity answer `incomplete` (ADR-0029). An end without a tool is named the same way, with an empty offset." },
         "offset": { "$ref": "#/$defs/transform" },
         "mass_g": { "type": "number", "minimum": 0, "description": "A tool's own mass consumes payload capacity before any workpiece does. Absent means a static derivation reports incomplete rather than assuming zero; a tool that is only a point says 0." },
+        "center_of_mass_mm": { "$ref": "#/$defs/point", "description": "Where the tool's own mass sits, in the frame its `offset` is measured in: the link it is attached to. `offset` is where the tool works, and its weight sits somewhere else, mostly nearer. A static derivation needs this point for a mass above zero, and reports incomplete without it (ADR-0031)." },
         "source": { "$ref": "#/$defs/source" }
       },
       "additionalProperties": false
@@ -131,7 +132,8 @@
           },
           "additionalProperties": false
         },
-        "mass_g": { "type": "number", "minimum": 0, "description": "Only for a link whose mass is not obtainable from its part_id or provenance record. Needed for a static payload derivation; absent means that derivation reports incomplete rather than assuming zero." },
+        "mass_g": { "type": "number", "minimum": 0, "description": "Only for a link whose mass is not obtainable from its part_id or provenance record. Needed for a static payload derivation; absent means that derivation reports incomplete rather than assuming zero. It is the link with everything bolted to it, motors included: no derivation adds an actuator's own mass (ADR-0031)." },
+        "center_of_mass_mm": { "$ref": "#/$defs/point", "description": "Where mass_g sits, in the link's own frame: the centre of the link with everything bolted to it. The origin of that frame is at the joint that moves the link, and a weight counted there does not load that joint at all. So a static payload derivation needs this point for a mass above zero, and reports incomplete without it (ADR-0031). It is the `origin` of a URDF `<inertial>`, which is in metres." },
         "source": { "$ref": "#/$defs/source" },
         "note": { "type": "string" }
       },
@@ -169,13 +171,13 @@
             "upper_rad": { "type": "number", "minimum": -12.57, "maximum": 12.57 },
             "lower_mm": { "type": "number", "description": "Prismatic joints." },
             "upper_mm": { "type": "number" },
-            "effort_nm": { "type": "number", "exclusiveMinimum": 0, "description": "Maximum torque the joint may be commanded to produce. Distinct from the actuator's continuous torque: this is a limit imposed on the mechanism, that one is what the motor can sustain. A capacity derivation takes the lesser." },
+            "effort_nm": { "type": "number", "exclusiveMinimum": 0, "description": "Maximum torque the joint may be commanded to produce. Distinct from the actuator's continuous torque: this is a limit imposed on the mechanism, that one is what the motor can sustain. A capacity derivation takes the lesser. On a joint that follows another (`mimic`), that joint's own load is held against this (ADR-0031)." },
             "velocity_rad_s": { "type": "number", "exclusiveMinimum": 0 },
             "source": { "$ref": "#/$defs/source" }
           },
           "additionalProperties": false
         },
-        "actuator_id": { "type": "string", "description": "The actuator driving this joint, from data/actuators/. Absent for a fixed joint, and for a joint moved by hand." },
+        "actuator_id": { "type": "string", "description": "The actuator driving this joint, from data/actuators/. Absent for a fixed joint, for a joint moved by hand, and for a joint that follows another (`mimic`): the motor that moves both is named on the joint that leads (ADR-0031)." },
         "gear_ratio": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -183,11 +185,11 @@
         },
         "mimic": {
           "type": ["object", "null"],
-          "description": "This joint's value is a fixed function of another joint's: multiplier * other + offset. URDF's element, adopted verbatim (ADR-0008). It is how a parallel jaw gripper, a differential wrist, or a linkage driven by one actuator is expressed WITHOUT a loop in the graph — the coupling is kinematic, the topology is still a tree. The consequence that matters: a mimicking joint is NOT independently commandable, so a reachability computation must not sample it as a free axis. That is the whole reason it lives in the model rather than in a note. A validator rejects a mimic cycle, a mimic naming a joint that does not exist, and a mimic on or naming a fixed joint.",
+          "description": "This joint's value is a fixed function of another joint's: multiplier * other + offset. URDF's element, adopted verbatim (ADR-0008). It is how a parallel jaw gripper, a differential wrist, or a linkage driven by one actuator is expressed WITHOUT a loop in the graph — the coupling is kinematic, the topology is still a tree. The consequence that matters: a mimicking joint is NOT independently commandable, so a reachability computation must not sample it as a free axis. That is the whole reason it lives in the model rather than in a note. A validator rejects a mimic cycle, a mimic naming a joint that does not exist, and a mimic on or naming a fixed joint. The motor of the joint that leads carries the load of this joint too, times the multiplier (ADR-0031).",
           "required": ["joint"],
           "properties": {
             "joint": { "type": "string", "description": "joint_id this one follows." },
-            "multiplier": { "type": "number", "description": "Absent means 1, matching URDF's default. Unlike a limit, this default is safe: it is the identity, not a physical claim." },
+            "multiplier": { "type": "number", "description": "Absent means 1, matching URDF's default. Unlike a limit, this default is safe: it is the identity, not a physical claim. Between a joint that slides and one that turns it is in millimetres per radian, or in radians per millimetre, and URDF counts in metres there (ADR-0031)." },
             "offset": { "type": "number", "description": "Absent means 0, matching URDF. Radians for revolute, millimetres for prismatic, per the driven joint's type." },
             "source": { "$ref": "#/$defs/source" }
           },
@@ -195,6 +197,18 @@
         },
         "source": { "$ref": "#/$defs/source" },
         "note": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+
+    "point": {
+      "type": "object",
+      "description": "A point in millimetres, in the frame that the field using it names. All three coordinates are given: a missing one is unknown, never zero.",
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
       },
       "additionalProperties": false
     },

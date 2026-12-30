@@ -30,6 +30,8 @@ import json
 import sys
 from pathlib import Path
 
+import validate   # what counts as a center of mass is settled there, once (ADR-0031)
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "bindings" / "rust" / "src" / "lib.rs"
 
@@ -346,6 +348,10 @@ pub struct Link {
     /// record. `None` means a static capacity derivation reports incomplete
     /// rather than assuming zero.
     pub mass_g: Option<f64>,
+    /// Where `mass_g` sits, in millimetres, in the link's own frame. `None` means
+    /// nobody said. It never means the origin of that frame: a weight there would
+    /// not load the joint that moves the link (ADR-0031).
+    pub center_of_mass_mm: Option<Vec3>,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -760,6 +766,8 @@ def render_link(link: dict) -> str:
     make = link.get("make")
     prov = link.get("provenance_ref") or {}
     size = "None" if not make else f"Some({render_vec3(make['size_mm'])})"
+    at = validate.center_of_mass(link)
+    centre = "None" if at is None else f"Some({render_vec3(at)})"
     return (
         "        Link {\n"
         f"            id: {rs_str(link['link_id'])},\n"
@@ -768,6 +776,7 @@ def render_link(link: dict) -> str:
         f"            make_size_mm: {size},\n"
         f"            make_material: {rs(make.get('material') if make else None)},\n"
         f"            mass_g: {rs_f64(link.get('mass_g'))},\n"
+        f"            center_of_mass_mm: {centre},\n"
         "        },\n"
     )
 

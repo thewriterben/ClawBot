@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -149,6 +150,25 @@ def test_a_tool_has_to_sit_on_a_declared_link():
     assert refuses(report, "tool.attached_to 'gone' is not a declared link")
     for present in (dict(tool, attached_to="arm"), tool):
         assert run("robot", robot(tool=present)).failures == []
+
+
+def test_a_center_of_mass_has_all_three_coordinates():
+    """A coordinate nobody gave is unknown. Read as zero, it would put the weight somewhere
+    else (ADR-0031). With no point at all the record is fine: only `hold` needs one."""
+    whole = {"x": 10, "y": 0, "z": -5}
+    for at in ({}, {"x": 10, "z": -5}, dict(whole, y=None), dict(whole, y="0"),
+               dict(whole, y=math.nan), dict(whole, y=math.inf), None):
+        doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": at})
+        doc["links"][1].update(mass_g=250, center_of_mass_mm=at)
+        report = run("robot", doc)
+        assert refuses(report, "link 'arm': center_of_mass_mm needs x, y and z"), at
+        assert refuses(report, "the tool: center_of_mass_mm needs x, y and z"), at
+    doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": whole})
+    doc["links"][1].update(mass_g=250, center_of_mass_mm=whole)
+    assert run("robot", doc).failures == []
+    doc = robot(tool={"offset": {}, "mass_g": 40})
+    doc["links"][1].update(mass_g=250)
+    assert run("robot", doc).failures == []
 
 
 def test_branching_tree_is_allowed():
