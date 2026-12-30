@@ -2,7 +2,7 @@
 
 Describe a robot once — links, joints, actuators, and where every number came from. Then ask what it can actually reach, and what it can actually hold there.
 
-**Status:** pre-alpha. Four schemas, thirty ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **277 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
+**Status:** pre-alpha. Four schemas, thirty ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **313 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
 
 ```
 python scripts/validate.py                     # uncited claims, degrees in _rad, non-trees
@@ -86,11 +86,15 @@ harness          which actuator is on which channel, and which cables cross whic
 The graph is a **tree**, and trees branch: a torso with two arms and a head is one robot
 record. One with several ends has to say which link carries the tool, in `tool.attached_to`;
 until it does, `fk`, `reach`, `hold` and `affordance` answer `incomplete` and list the ends
-(ADR-0029). All six URDF joint types are available, including `floating` and `planar`, so a
-mechanism on a moving base is describable — and every derived answer is explicitly relative to
-`base_link`, because ClawBot has no source for where that is in the world (ADR-0009).
+(ADR-0029). They do the same for a link that no joint leads to, and name it: nothing says where
+it stands (ADR-0008). All six URDF joint types are available, including `floating` and `planar`,
+so a mechanism on a moving base is describable — and every derived answer is explicitly relative
+to `base_link`, because ClawBot has no source for where that is in the world (ADR-0009). A joint
+that slides can be described and not judged: a force holds it, and `hold` works out torques. It
+names that joint and answers `incomplete`, unless a joint that turns is already overloaded
+(ADR-0025).
 
-Every record needs a `source.citation`, the same gate the reference registry uses. A joint limit is a physical claim about hardware.
+Every record needs a `source.citation`, the same gate the reference registry uses. A joint limit is a physical claim about hardware. `TODO(source)` marks a value that nobody has looked up yet: no derived answer uses it, and one that needed it says so (ADR-0028).
 
 ## The rules with teeth
 

@@ -217,6 +217,10 @@ def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
     torque. `pose_json` is read as in `forward_kinematics`, and a pose the robot
     cannot take is refused in the same way (ADR-0029).
 
+    A joint that slides is not judged: a force holds it, and this works out torques
+    only. The answer names it, and is `incomplete` unless a joint that turns is already
+    overloaded (ADR-0025).
+
     The result is a **static upper bound**: efficiency, friction, backlash and
     acceleration are not modelled, so real capacity is lower (ADR-0004). The
     `bound` field says so and must not be dropped when summarising."""
