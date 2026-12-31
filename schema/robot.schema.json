@@ -33,8 +33,8 @@
       "description": "The end effector and, more importantly, its offset. A reachability answer is meaningless without the tool offset it assumed, so the verdict carries it (ADR-0003). An offset that is not empty, and a mass, need a `source`. Null means no tool, which is a declaration, not an omission.",
       "required": ["offset"],
       "properties": {
-        "tool_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
-        "attached_to": { "type": "string", "description": "link_id of the flange this tool bolts to. May be left out while the robot has one end, and is then that end. With several, such as two arms or two fingers, it has to be named, and until it is, kinematics, reach and capacity answer `incomplete` (ADR-0029). An end without a tool is named the same way, with an empty offset." },
+        "tool_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The name of the tool's own link in a URDF file, which is called `tool` where this is left out. A URDF export refuses a name that a link has (ADR-0035)." },
+        "attached_to": { "type": "string", "description": "link_id of the flange this tool bolts to. May be left out while the robot has one end, and is then that end. With several, such as two arms or two fingers, it has to be named, and until it is, kinematics, reach and capacity answer `incomplete` (ADR-0029), and a URDF export is refused (ADR-0035). An end without a tool is named the same way, with an empty offset." },
         "offset": { "$ref": "#/$defs/transform" },
         "mass_g": { "type": "number", "minimum": 0, "description": "A tool's own mass consumes payload capacity before any workpiece does. Absent means a static derivation reports incomplete rather than assuming zero; a tool that is only a point says 0." },
         "center_of_mass_mm": { "$ref": "#/$defs/point", "description": "Where the tool's own mass sits, in the frame its `offset` is measured in: the link it is attached to. `offset` is where the tool works, and its weight sits somewhere else, mostly nearer. A static derivation needs this point for a mass above zero, and reports incomplete without it (ADR-0031)." },

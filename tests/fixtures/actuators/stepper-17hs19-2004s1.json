@@ -1,12 +1,4 @@
 {
-  "_fixture": [
-    "NOT OWNED HARDWARE, and not in data/ for that reason. This exists to answer one",
-    "question: can the schema hold a stepper honestly? Since ADR-0023, yes.",
-    "",
-    "Every figure is cited from a real listing. A fabricated fixture would be invented",
-    "data with extra steps, and would prove nothing about a schema meeting reality."
-  ],
-
   "schema_version": 0,
   "actuator_id": "fixture-17hs19-2004s1",
   "make": "STEPPERONLINE",
@@ -43,5 +35,5 @@
     "retrieved": "2026-08-23"
   },
 
-  "note": "continuous_torque_nm is null and stall_torque_nm is null, which are two different statements. Stall is null because a stepper does not publish one - it is not a term the datasheet uses. Continuous is null because neither listing gives a thermal or duty rating. So capacity is underivable, the same answer the XM430 and the MG90S get, for a third distinct reason.\n\nThat is NOT a claim that a stepper cannot be run continuously at rated current. It commonly is. There is simply no source here for the conditions, and ADR-0023 left the question open rather than settling it by inference."
+  "note": "NOT OWNED HARDWARE, and not in data/ for that reason. This exists to answer one question: can the schema hold a stepper honestly? Since ADR-0023, yes.\n\nEvery figure is cited from a real listing. A fabricated fixture would be invented data with extra steps, and would prove nothing about a schema meeting reality.\n\ncontinuous_torque_nm is null and stall_torque_nm is null, which are two different statements. Stall is null because a stepper does not publish one - it is not a term the datasheet uses. Continuous is null because neither listing gives a thermal or duty rating. So capacity is underivable, the same answer the XM430 and the MG90S get, for a third distinct reason.\n\nThat is NOT a claim that a stepper cannot be run continuously at rated current. It commonly is. There is simply no source here for the conditions, and ADR-0023 left the question open rather than settling it by inference."
 }

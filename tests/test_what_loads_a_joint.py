@@ -71,7 +71,8 @@ def test_a_tool_weighs_where_it_is_and_not_at_its_tip():
                          ids=["absent", "empty", "without y", "not finite"])
 @pytest.mark.parametrize("part", ["link", "tool"])
 def test_a_weight_that_nobody_placed_is_no_answer(part, centre):
-    """Where it sits decides what it does, so a place that is missing is never the joint."""
+    """Where it sits decides what it does, so a place that is missing is never the joint. Half
+    of a place is a fault of the record, and the answer names the half (ADR-0034)."""
     robot = heavy_lever(tool_mass_g=500)
     weight = robot["tool"] if part == "tool" else robot["links"][1]
     del weight["center_of_mass_mm"]
@@ -79,9 +80,9 @@ def test_a_weight_that_nobody_placed_is_no_answer(part, centre):
         weight["center_of_mass_mm"] = centre
     for answer in hold(robot), affordance.affordance(robot, (100, 0, 0), 0, 20, 2000, 1):
         assert answer["verdict"] == "incomplete"
-        assert answer["missing"] == f"{part} centre of mass"
         assert "center_of_mass_mm" in answer["detail"]
-        assert part == "tool" or "'l1'" in answer["detail"]
+        assert ("tool" if part == "tool" else "'l1'") in answer["missing"] + answer["detail"]
+        assert (answer["missing"] == f"{part} centre of mass") == (centre is None)
 
 
 def test_every_link_without_a_place_is_named():
@@ -157,16 +158,17 @@ def test_joints_that_nothing_couples_carry_nothing_for_each_other():
     assert not any("linkage" in c for c in answer["caveats"])
 
 
-def test_two_joints_with_one_name_are_both_judged():
-    """`validate.py` refuses such a record. Looked up by name, the second joint would stand in
-    for the first, and nobody would hear that the first is overloaded."""
+def test_two_joints_with_one_name_get_no_answer():
+    """Looked up by name, the second joint would stand in for the first, and nobody would hear
+    that the first is overloaded. A pose knows a joint by its name only as well, so the record
+    has to say first which one is meant (ADR-0034)."""
     robot = single_joint(effort_nm=.5, tool_mass_g=1000)
     robot["links"].append(link("l2"))
     robot["joints"].append({**robot["joints"][0], "child": "l2",
                             "limits": {**robot["joints"][0]["limits"], "effort_nm": 10}})
     answer = hold(robot)
-    assert answer["verdict"] == "exceeds-capacity"
-    assert [row["static_load_nm"] for row in answer["joints"]] == [0.9807, 0]
+    assert (answer["verdict"], answer["missing"]) == ("incomplete", "which joint 'j1' is meant")
+    assert "joints" not in answer
 
 
 @pytest.mark.parametrize("names, follower, lead", [

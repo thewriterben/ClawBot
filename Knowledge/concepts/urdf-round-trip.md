@@ -1,17 +1,20 @@
 ---
 title: The URDF round trip, and what it costs ADR-0005
 type: concept
-updated: 2026-12-30
+updated: 2026-12-31
 sources:
   - https://raw.githubusercontent.com/ros/urdfdom/master/xsd/urdf.xsd (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros/urdfdom/master/urdf_parser/src/joint.cpp (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros-infrastructure/rep/master/rep-0103.rst (retrieved 2026-08-22)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/xsd/urdf.xsd (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros/urdfdom_headers/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/model.hpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros2/common_interfaces/a24bc1fbaed2fca1ffa916ddb61a2a730f529d95/sensor_msgs/msg/JointState.msg (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros2/ros2_documentation/5ff6b51022127957ba0c440292c9f702d3275a9a/source/Capabilities/Simulation/URDF/Building-a-Movable-Robot-Model-with-URDF.rst (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros-industrial/universal_robot/f2f8613b357ef5a704b9befbbcb967fd024e9bd4/ur_description/urdf/inc/ur_macro.xacro (retrieved 2026-12-31)
   - ClawBot/schema/robot.schema.json
-  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031, ADR-0032, ADR-0033)
+  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031, ADR-0032, ADR-0033, ADR-0035)
 ---
 
 # The URDF round trip, and what it costs ADR-0005
@@ -53,6 +56,15 @@ incomplete one does not. That is a real limitation and it belongs in the ADR, no
 A weight stops no export, because there the format can say "unknown": a link needs no
 `<inertial>`. So the weight is left out, and the link says so in the file (ADR-0033).
 
+A torque or a speed that nobody gave stops none either, if the joint turns without stops: such a
+joint needs no `<limit>`. But a `<limit>` with only one of `effort` and `velocity` is an error on
+a joint of any type. So a record with only one of them exports with neither, and the file says
+which one the record has (ADR-0035).
+
+**A tool has no word in URDF.** It is written as a link of its own, on a fixed joint at its
+offset. The files of ROS-Industrial for the arms of Universal Robots have an empty link `tool0`
+in the same way (ADR-0035).
+
 ## Import: URDF's defaults must not be believed
 
 The mirror problem, and the more dangerous one because it is silent.
@@ -67,6 +79,12 @@ The mirror problem, and the more dangerous one because it is silent.
   the joint has to (ADR-0032).
 - Links and joints that are no tree can load. urdfdom refuses a file with no root link or with
   two. It takes a link with two parents, and a ring of joints beside the tree (ADR-0032).
+- `effort` and `velocity` have the default `0` in the XSD. So a `0` in a file can stand for a
+  number that nobody gave, and imports as unknown (ADR-0035).
+- urdfdom's own export writes `lower` and `upper` into every `<limit>`, also where nobody gave
+  any. So stops on a `continuous` joint say nothing, and are not imported. On a joint of
+  another type `lower="0" upper="0"` imports as it stands, with a note: it can be a joint that
+  cannot move, or one whose stops nobody gave (ADR-0035).
 
 An importer that trusts the parser's output writes plausible values into a repo whose
 entire purpose is refusing them. **The importer must read the XML, not the parsed tree** —
@@ -87,6 +105,7 @@ by the format, not stated by the author.
 | `dynamics` damping/friction | none | out of scope, and both default to `0` in URDF — the same absence-as-zero trap |
 | lengths in **metres** (REP-103) | millimetres (ADR-0005) | converts; one boundary, one factor of 1000. The `multiplier` of a `mimic` between a joint that slides and one that turns has a length in it too (ADR-0031) |
 | `effort` and `velocity`: N·m and rad/s where the joint turns, N and m/s where it slides | `effort_nm` and `velocity_rad_s`, or `effort_n` and `velocity_mm_s` | converts by the type of the joint (ADR-0032) |
+| no word for a tool | `tool`, with an offset | export writes a link on a fixed joint named `tool_mount`. Import does not know it again: the tool comes back as a link, and a note says so (ADR-0035) |
 
 ## The verdict on ADR-0005
 

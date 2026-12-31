@@ -50,7 +50,7 @@ def affordance(robot: dict, target, payload_g: float, tolerance_mm: float,
         "target_mm": list(target),
         "payload_g": payload_g,
         "tolerance_mm": tolerance_mm,
-        "relative_to": robot["base_link"],
+        "relative_to": robot.get("base_link"),
     }
     base = {"robot_id": robot.get("robot_id"), "request": request,
             "no_score": ("deliberately absent. An affordance float is a frequency "

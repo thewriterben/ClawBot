@@ -1,0 +1,239 @@
+"""No answer over a record that is not what its schema says, or over a file that cannot be read
+(ADR-0034).
+
+`validate` names such a record, and `fk`, `reach` and `hold` are asked without it as well. They used
+to go on: a joint that leads to a link nobody declared still had a place, a weight under another
+name weighed nothing, and a harness file that held a list ended all three in a traceback.
+"""
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+import kinematics as kin  # noqa: E402
+from test_command_line import ASKED, arm, ask  # noqa: E402
+from test_kinematics import SRC, close, planar_arm, single_joint  # noqa: E402
+from test_what_an_answer_uses import asked, hold  # noqa: E402
+
+# What the four questions say about the arm as it should be: fk, reach, hold and can_it.
+ANSWERED = [None, "reachable", "holds", "within-static-bound"]
+
+
+@pytest.fixture
+def put(monkeypatch, tmp_path):
+    """A `data/` folder with nothing in it. Call it to put a file there, from a record or as it
+    is."""
+    monkeypatch.setattr(kin, "ROOT", tmp_path)
+
+    def write(name, content):
+        path = tmp_path / "data" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content),
+                        encoding="utf-8")
+
+    return write
+
+
+def whole() -> dict:
+    """Two links of 100 mm, straight along x: an arm that every question has an answer for."""
+    robot = planar_arm()
+    for joint in robot["joints"]:
+        joint["limits"]["effort_nm"] = 5
+    return robot
+
+
+def verdicts(robot) -> list:
+    return [answer.get("verdict") for answer in asked(robot, (200, 0, 0)).values()]
+
+
+def no_answer(robot, missing, *words):
+    """Every question says that this is missing, and nothing that reads as an answer. The pose is
+    not at fault, so nobody is told that it is."""
+    for question, answer in asked(robot, (200, 0, 0)).items():
+        assert (answer.get("verdict"), answer["missing"]) == ("incomplete", missing), question
+        assert all(word in answer["detail"] for word in words), (question, answer["detail"])
+        assert not {"tool_mm", "nearest_sample_mm", "joints"} & set(answer), question
+    kin.check_pose(robot, {"j1": .5})
+
+
+# --------------------------------------------------------------- the robot's own record
+
+FAULTS = {
+    "a joint leads to a link nobody declared": (
+        lambda robot: robot["links"].pop(), "link 'l2'", "joint 'j2' leads to it"),
+    "the base is a link nobody declared": (
+        lambda robot: robot["links"].pop(0), "link 'base'", "base_link names it"),
+    "two links have one name": (
+        lambda robot: robot["links"].append({**robot["links"][1], "mass_g": 900}),
+        "which link 'l1' is meant", "more than one link has this name"),
+    "two joints have one name": (
+        lambda robot: robot["joints"][1].update(joint_id="j1"),
+        "which joint 'j1' is meant", "more than one joint has this name"),
+    "a place is not a number": (
+        lambda robot: robot["joints"][1]["origin"]["xyz_mm"].update(x=math.nan),
+        "joint 'j2'", "origin.xyz_mm.x is NaN"),
+    "nobody said where a joint sits": (
+        lambda robot: robot["joints"][1].pop("origin"),
+        "joint 'j2'", "missing required field 'origin'"),
+    "nobody said where the tool ends": (
+        lambda robot: robot["tool"].pop("offset"),
+        "tool.offset", "Where a tool ends is unknown until somebody says it"),
+    "the offset stands beside its field": (
+        lambda robot: robot["tool"].update(offset={}, xyz_mm=robot["tool"]["offset"]["xyz_mm"]),
+        "tool.xyz_mm", "unknown field 'tool.xyz_mm'"),
+    "a weight has another name": (
+        lambda robot: robot["tool"].update(weight_g=500),
+        "tool.weight_g", "unknown field 'tool.weight_g'"),
+    "nobody sourced a joint": (
+        lambda robot: robot["joints"][1].pop("source"),
+        "joint 'j2'", "a physical claim needs a citation"),
+    "nobody sourced the stops of a joint": (
+        lambda robot: robot["joints"][0]["limits"].pop("source"),
+        "joint 'j1' limits", "a physical claim needs a citation"),
+    "nobody sourced a weight": (
+        lambda robot: robot["links"][1].pop("source"),
+        "link 'l1'", "a physical claim needs a citation"),
+    "nobody sourced the tool": (
+        lambda robot: robot["tool"].pop("source"),
+        "the tool", "a physical claim needs a citation"),
+    "a source names nothing": (
+        lambda robot: robot["joints"][1].update(source={"citation": "  "}),
+        "joint 'j2'", "its source has no citation"),
+    "nobody said which link is the base": (
+        lambda robot: robot.pop("base_link"), "base_link", "missing required field 'base_link'"),
+    "nobody sourced the robot": (
+        lambda robot: robot.pop("source"), "source", "a physical claim needs a citation"),
+}
+
+
+@pytest.mark.parametrize("change, missing, words", FAULTS.values(), ids=FAULTS)
+def test_a_faulty_robot_record_gets_no_answer(put, change, missing, words):
+    robot = whole()
+    assert verdicts(robot) == ANSWERED
+    change(robot)
+    no_answer(robot, missing, words)
+
+
+def test_a_part_that_no_answer_reads_stops_none(put):
+    """A policy that names no category is a fault as well, and no question here is about it."""
+    robot = whole()
+    robot["policy"] = {"categories": []}
+    del robot["schema_version"], robot["kind"]
+    assert verdicts(robot) == ANSWERED
+
+
+def test_a_tool_that_ends_at_its_link_says_so(put):
+    """An empty offset is a claim and no gap: the tool ends where the second link begins."""
+    robot = whole()
+    robot["tool"]["offset"] = {}
+    close(kin.fk_verdict(robot, {})["tool_mm"], (100, 0, 0))
+
+
+def test_a_pose_is_not_judged_by_a_faulty_record(put):
+    """Whoever asks is told what is wrong with the record, and not that the pose is wrong."""
+    degrees, nameless = whole(), whole()
+    degrees["joints"][0]["limits"].update(lower_rad=-90, upper_rad=90)
+    del nameless["joints"][1]["joint_id"]
+    for robot, pose in (degrees, {"j1": 100}), (nameless, {"j2": 0.5}):
+        kin.check_pose(robot, pose)
+        assert kin.fk_verdict(robot, pose)["verdict"] == "incomplete"
+
+
+# ----------------------------------------------------- files that are read in passing
+
+@pytest.mark.parametrize("content", [
+    "", '{"robot_id": "planar"', "[]", '[{"robot_id": "planar"}]', "null", "5", "{}",
+    '{"robot_id": 7}'])
+def test_a_harness_file_that_does_not_say_whose_it_is(put, content):
+    """A robot may have several. So this can be one more, with a cable that stops a joint."""
+    put("harnesses/loom.json", content)
+    no_answer(whole(), "harness record loom.json", "may be this robot's")
+
+
+@pytest.mark.parametrize("field, value, words", [
+    ("routing", 5, "routing is 5"),
+    ("routing", [5], "routing[0] is 5"),
+    ("routing", [{"run_id": "wrist"}], "missing required field 'crosses'"),
+    ("routing", [{"run_id": "wrist", "crosses": ["j1"], "travel": 5}], "unknown field 'travel'"),
+    ("channels", 5, "channels is 5"),
+    ("power", {"supply_volts": "12"}, 'power.supply_volts is "12"'),
+    ("cables", [], "unknown field 'cables'"),
+    ("source", {"citation": "  "}, "its source has no citation"),
+])
+def test_a_harness_record_that_is_not_what_its_schema_says(put, field, value, words):
+    """It stops the answers about its own robot, and those about no other."""
+    record = {"robot_id": "planar", "source": SRC, field: value}
+    put("harnesses/loom.json", record)
+    no_answer(whole(), "harness record loom.json", words)
+    put("harnesses/loom.json", {**record, "robot_id": "another"})
+    assert verdicts(whole()) == ANSWERED
+
+
+def test_a_motor_that_a_readable_file_describes_is_found(put):
+    """1 kg at 100 mm pulls with 0.98 N·m, and the motor sustains 2. A file that nobody can read
+    is in the way only where no other one describes the motor."""
+    robot = single_joint(tool_mass_g=1000)
+    robot["joints"][0]["actuator_id"] = "servo"
+    del robot["joints"][0]["limits"]["effort_nm"]
+    row = {"value": 2, "at_volts": 12.0, "how_determined": "measured"}
+    servo = {"actuator_id": "servo", "source": SRC, "continuous_torque_nm": [row]}
+    put("harnesses/loom.json", {"robot_id": "lever", "source": SRC,
+                                "power": {"supply_volts": 12.0}})
+
+    def says(*words):
+        answer = hold(robot)
+        assert answer["verdict"] == "incomplete"
+        assert all(word in f"{answer['missing']}: {answer['detail']}" for word in words), answer
+
+    says("actuator 'servo' is not in data/actuators/")
+    for content in "[]", "{", '{"actuator_id": 7}':
+        put("actuators/a.json", content)
+        says("actuator record a.json: ", "may be the one of actuator 'servo'")
+    put("actuators/b.json", servo)
+    assert hold(robot)["verdict"] == "holds"
+    put("actuators/b.json", {**servo, "continuous_torque_nm": 5})
+    says("actuator record b.json: continuous_torque_nm is 5")
+    put("actuators/b.json", {**servo, "continuous_torque_nm": [{**row, "value": math.nan}]})
+    says("actuator record b.json: continuous_torque_nm[0].value is NaN")
+    put("actuators/b.json", {**servo, "source": {"citation": "  "}})
+    says("actuator record b.json: ", "its source has no citation")
+    put("actuators/b.json", {**servo, "gearbox": 5})
+    says("actuator record b.json: gearbox is 5")
+
+
+@pytest.mark.parametrize("harness", [[], {"robot_id": "t", "source": SRC, "routing": 5}])
+def test_no_command_ends_in_a_traceback_over_such_a_file(harness):
+    for command in ASKED:
+        answer = ask(arm(), *command, harnesses=harness)
+        assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
+        said = json.loads(answer.stdout)
+        assert (said["verdict"], said["missing"]) == ("incomplete", "harness record t.json")
+
+
+# --------------------------------------------- a cable across a joint that stands still
+
+def crossed_by_a_cable(put, joint, **run):
+    """The arm with a third joint, and what its harness says about a cable across one of them."""
+    robot = whole()
+    robot["links"].append({**robot["links"][2], "link_id": "l3"})
+    robot["joints"].append({**robot["joints"][1], "joint_id": "j3", "parent": "l2", "child": "l3",
+                            **joint})
+    robot["tool"]["attached_to"] = "l3"
+    put("harnesses/loom.json", {"robot_id": "planar", "source": SRC, "routing": [
+        {"run_id": "wrist", "crosses": ["j3"], "permits_full_travel": None, **run}]})
+    return kin.fk_verdict(robot, {})["caveats"][-1]
+
+
+def test_a_cable_across_a_joint_that_never_moves_takes_nothing_away(put):
+    """Nobody said whether this cable lets the joint go all the way, and there is no way to go."""
+    unsaid = "'wrist' across joint 'j3': nobody has said"
+    assert unsaid in crossed_by_a_cable(put, {})
+    for still in ({"type": "fixed"}, {"mimic": {"joint": "j1", "multiplier": 0}}):
+        assert crossed_by_a_cable(put, still) == (
+            "harness checked: every run crossing a joint that moves declares its travel")
+    assert unsaid in crossed_by_a_cable(put, {"mimic": {"joint": "j1", "multiplier": -1}})

@@ -15,8 +15,10 @@ debug log. A mass with no `origin` it puts at the link's own, with no log at all
 (ADR-0031). An importer built on that parser cannot be correct however carefully it
 is written, because the parse is where absence is destroyed. So this walks the
 document with `xml.etree` and an attribute that is not present imports as absent.
-Where the format would have supplied a value, the citation says so. Links and joints
-that are no tree come in as they are, and a note says where (ADR-0008).
+Where the format would have supplied a value, the citation says so. An `effort` or a
+`velocity` of 0 is absent too: the format's own schema puts a 0 where nobody gave one
+(ADR-0035). Links and joints that are no tree come in as they are, and a note says
+where (ADR-0008).
 
 **Export refuses rather than defaults.** `urdfdom` will not parse a revolute or
 prismatic joint with no `limit`, and inside one, a missing `effort` or `velocity`
@@ -25,11 +27,21 @@ travel nobody has sourced — therefore has no valid URDF at all. Emitting a zer
 would manufacture a physical claim. So export is **partial by construction**: a
 fully-sourced robot exports, an honest incomplete one does not, and the failure
 names every joint responsible rather than the first. A joint that moves and has no
-axis is refused the same way, and so are links and joints that are no tree (ADR-0008).
+axis is refused the same way, and so are links and joints that are no tree (ADR-0008)
+and a record that is not what its schema says (ADR-0034).
+
+**A joint that turns without stops needs no `<limit>`.** It gets one where the record
+has both its torque and its speed, because the format takes the two together or not at
+all. One of them alone is left out, and the file says so (ADR-0035).
 
 **A weight is left out, and the file says so.** The format wants an `<inertia>` beside
 a `<mass>`, and a record has none. A link needs no `<inertial>` at all, though, so
 here the format can say "unknown", which it cannot for a limit (ADR-0033).
+
+**The tool is a link of its own in the file.** The format has no word for a tool, and
+without it a reader takes the end of the arm for the end of the tool. So the file has
+one link more than the record, fixed at the tool's offset to the link that carries it
+(ADR-0035). An import gives that link back as a link, and no tool.
 
 Lengths convert at exactly one place: URDF is metres (REP-103), this repo is
 millimetres (ADR-0005). What a joint's own numbers mean depends on its type: a slide
@@ -42,6 +54,7 @@ import validate   # the citation gate lives there; ADR-0028 reuses it
 
 import argparse
 import json
+import math
 import re
 import sys
 import textwrap
@@ -51,8 +64,8 @@ from xml.dom import minidom
 
 ROOT = Path(__file__).resolve().parent.parent
 MM_PER_M = 1000.0
-SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-NEEDS_LIMIT = {"revolute", "prismatic"}
+# The parts of a record that an export reads (ADR-0034).
+WRITTEN = ("robot_id", "base_link", "links", "joints", "tool", "source")
 
 
 def slugify(name: str) -> str:
@@ -71,16 +84,24 @@ def floats(text: str | None, count: int = 3) -> list | None:
 
 # ------------------------------------------------------------------------ import
 
-def in_record(joint_type: str | None) -> float:
+def in_record(joint_type: str | None, name: str = "") -> float:
     """What a joint's value in URDF is multiplied by to be one in a record. A slide is in
-    metres there and in millimetres here, and an angle is in radians in both."""
-    return MM_PER_M if joint_type == "prismatic" else 1.0
+    metres there and in millimetres here, an angle is in radians in both, and an effort is the
+    same in both."""
+    return MM_PER_M if joint_type == "prismatic" and name != "effort" else 1.0
 
 
 def shape_faults(robot: dict) -> list[str]:
-    """Where links and joints are not one tree, in words that name the joint."""
+    """Where links and joints are not one tree, or a joint follows one that it cannot, in words
+    that name the joint."""
     return [f"joint '{jid}': {fault}" if jid else fault
-            for jid, fault in validate.tree_faults(robot)]
+            for jid, fault in [*validate.tree_faults(robot), *validate.mimic_faults(robot)]]
+
+
+def says_something(name: str, value: float) -> bool:
+    """Whether a number of a <limit> is one. An effort or a velocity has to be above 0: a 0 is
+    what the format's own schema puts where nobody gave one (ADR-0035)."""
+    return math.isfinite(value) and (value > 0 or name in ("lower", "upper"))
 
 
 def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
@@ -134,6 +155,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
 
     joints = []
     unmeasured = []                 # joints with a <limit> whose numbers have no unit
+    endless = []                    # joints that turn without stops, with a <limit> that has some
     types = {slugify(e.get("name", "")): e.get("type", "") for e in root.findall("joint")}
     for element in root.findall("joint"):
         name = element.get("name", "")
@@ -183,26 +205,41 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             unmeasured.append(f"'{jid}'")
             joint["limits"] = None
         elif limit is not None:
-            own, bounds = validate.limit_fields(jtype), {}
-            lower, upper = limit.get("lower"), limit.get("upper")
-            if lower is not None and upper is not None:
-                bounds[own["lower"]] = float(lower) * in_record(jtype)
-                bounds[own["upper"]] = float(upper) * in_record(jtype)
-            elif jtype in NEEDS_LIMIT:
+            own = validate.limit_fields(jtype)
+            given = {name: limit.get(name) for name in own if limit.get(name) is not None}
+            gone = [name for name in ("lower", "upper") if name not in given]
+            if jtype == "continuous" and len(gone) < 2:
+                endless.append(f"'{jid}'")
+                given = {name: text for name, text in given.items()
+                         if name in ("effort", "velocity")}
+            elif jtype in validate.NEEDS_LIMITS_IN_URDF and gone:
                 notes.append(
-                    f"joint '{jid}': <limit> present with no lower/upper. urdfdom "
-                    f"reads this as a joint LOCKED AT ZERO; imported as UNKNOWN, "
-                    f"because the document does not distinguish them (ADR-0007)")
-            if limit.get("effort") is not None:
-                bounds[own["effort"]] = float(limit.get("effort"))
-            if limit.get("velocity") is not None:
-                bounds[own["velocity"]] = float(limit.get("velocity")) * in_record(jtype)
+                    f"joint '{jid}': <limit> present with no {'/'.join(gone)}. urdfdom reads "
+                    + ("this as a joint LOCKED AT ZERO" if len(gone) == 2 else "that as 0")
+                    + "; imported as UNKNOWN, because the document does not distinguish them "
+                      "(ADR-0007)")
+            elif jtype in validate.NEEDS_LIMITS_IN_URDF and (
+                    float(given["lower"]) == float(given["upper"]) == 0):
+                notes.append(
+                    f"joint '{jid}': <limit> has lower and upper 0: imported as it stands, a "
+                    f"joint that cannot move. urdfdom writes the same where nobody gave stops "
+                    f"(ADR-0035)")
+            unknown = [name for name, text in given.items()
+                       if not says_something(name, float(text))]
+            if unknown:
+                said = " ".join(f'{name}="{given[name]}"' for name in unknown)
+                notes.append(
+                    f"joint '{jid}': <limit> has {said}: imported as UNKNOWN. Each has to be a "
+                    f"finite number, and an effort or a velocity one above 0: a 0 is what the "
+                    f"format's own schema puts where nobody gave one (ADR-0035)")
+            bounds = {own[name]: float(text) * in_record(jtype, name)
+                      for name, text in given.items() if name not in unknown}
             joint["limits"] = dict(
                 bounds, source={"citation": f"URDF import from {path.name}"}
             ) if bounds else None
         else:
             joint["limits"] = None
-            if jtype in NEEDS_LIMIT:
+            if jtype in validate.NEEDS_LIMITS_IN_URDF:
                 notes.append(f"joint '{jid}': type '{jtype}' with no <limit>. "
                              f"urdfdom refuses to parse this document")
 
@@ -224,6 +261,10 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
                          f"derivation is undecided (urdf-round-trip.md)")
         joints.append(joint)
 
+    if endless:
+        notes.append(f"the stops of joint {', '.join(endless)}: not imported. A joint of type "
+                     f"'continuous' turns without any; one that has them is 'revolute' "
+                     f"(ADR-0035)")
     if unmeasured:
         notes.append(f"<limit> on joint {', '.join(unmeasured)}: not imported. Its numbers have a "
                      f"unit on a joint that turns or slides, and on no other (ADR-0032)")
@@ -244,7 +285,10 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         "note": ("Imported from URDF. `kind` is a label and defaults to 'arm' — the "
                  "format does not carry one. `tool` is null, which is a DECLARATION "
                  "of no tool; if this mechanism has one, its offset must be stated, "
-                 "because a reach answer without it is meaningless (ADR-0003)."),
+                 "because a reach answer without it is meaningless (ADR-0003). Unless a link "
+                 "of the file stands for the tool already, as in one that ClawBot wrote: "
+                 "its joint has the offset then, and a second one would count it twice "
+                 "(ADR-0035)."),
     }
     if len(roots) > 1:
         notes.append(f"{len(roots)} unparented links ({', '.join(roots)}); "
@@ -263,22 +307,68 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
 NO_WEIGHT = ("URDF wants an inertia beside a weight, and a record has none (ADR-0033). Add "
              "both before a simulation: without them a simulator may put in numbers of its "
              "own, or leave out the link.")
+NO_LIMIT = "URDF takes the torque and the speed of a joint together, or neither (ADR-0035)."
+# The joint that holds the tool's link. No joint of a record can have this name: an id there has
+# no `_`.
+TOOL_JOINT = "tool_mount"
+# Said with every refusal, on the command line and by the server.
+REFUSED = ("Each line names what the record lacks, or what is wrong in it. That is no bug: URDF "
+           "cannot say 'unknown' for a limit (ADR-0007). Fill in the sources, or keep the record "
+           "and lose the export.")
 
 
 def weights_left_out(robot: dict) -> list[str]:
-    """The parts that have a weight in the record and none in a URDF file.
-
-    A weight of 0 is one of them: a reader may count a link without a weight as 1 kg
-    (ADR-0033). The tool's is another, because the file has no tool."""
+    """The parts that have a weight in the record and none in a URDF file. A weight of 0 is one
+    of them: a reader may count a link without a weight as 1 kg (ADR-0033)."""
     parts = [(f"link '{link['link_id']}'", link) for link in robot.get("links", [])]
     parts.append(("the tool", robot.get("tool") or {}))
     return [name for name, part in parts if part.get("mass_g") is not None]
 
 
+def unpaired(joint: dict) -> tuple[str, str] | None:
+    """For a joint that has only one of its torque and its speed: that one, and the one it lacks.
+    A file with one of them alone would not parse. In a robot that can be exported, only a joint
+    that turns without stops is ever like this (ADR-0035)."""
+    limits, own = joint.get("limits") or {}, validate.limit_fields(joint["type"])
+    pair = [own["effort"], own["velocity"]]
+    given = [field for field in pair if limits.get(field) is not None]
+    if len(given) != 1:
+        return None
+    return given[0], next(field for field in pair if field not in given)
+
+
+def limits_left_out(robot: dict) -> list[str]:
+    """The torque or the speed that the record has and the file does not (`unpaired`)."""
+    return [f"{alone[0]} of joint '{joint['joint_id']}'" for joint in robot.get("joints") or []
+            if (alone := unpaired(joint))]
+
+
+def tool_link(robot: dict) -> str | None:
+    """The name of the link that stands for the tool in a file: its `tool_id`, or `tool` where it
+    has none. None for a robot without a tool (ADR-0035)."""
+    tool = robot.get("tool")
+    return None if tool is None else tool.get("tool_id", "tool")
+
+
+def add_origin(joint: ET.Element, origin: dict | None) -> None:
+    """Where the child of a joint sits, in metres."""
+    xyz, rpy = ((origin or {}).get(part) or {} for part in ("xyz_mm", "rpy_rad"))
+    if xyz or rpy:
+        ET.SubElement(joint, "origin", {
+            "xyz": " ".join(f"{xyz.get(k, 0.0) / MM_PER_M:.9g}" for k in "xyz"),
+            "rpy": " ".join(f"{rpy.get(k, 0.0):.9g}" for k in "rpy"),
+        })
+
+
 def export_urdf(robot: dict) -> tuple[str | None, list]:
     """Returns (xml, refusals). A non-empty refusal list means no document. What the
-    document goes without is in `weights_left_out`."""
-    refusals = []
+    document goes without is in `weights_left_out` and `limits_left_out`."""
+    # ADR-0034. A part that is not what its schema says is not written, and where it has not even
+    # the schema's shape, nothing else can be asked about it.
+    found, shaped = validate.faults(robot, "robot", WRITTEN)
+    refusals = [f"{one.entry}: {one.words}" if one.entry else one.words for one in found]
+    if not shaped:
+        return None, refusals
 
     # ADR-0028. A URDF is the most quotable form this repo emits — it goes into
     # a simulator and comes back as a screenshot — so a placeholder reaching one
@@ -288,14 +378,25 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         robot, ("joints", "mimic", "limits", "tool"))
     if placeheld:
         refusals.append(validate.placeholder_detail(placeheld))
-    refusals += shape_faults(robot)
-    for joint in robot.get("joints", []):
-        jid, jtype = joint["joint_id"], joint.get("type")
+    links, tool = [link["link_id"] for link in robot["links"]], tool_link(robot)
+    broken, carrier = shape_faults(robot), None
+    refusals += broken
+    if tool in links:
+        refusals.append(f"the tool becomes a link of its own in the file, with the name '{tool}', "
+                        f"and the record has a link of that name. Give the tool a tool_id that "
+                        f"no link has (ADR-0035)")
+    if tool and not broken:
+        carrier, lacking = validate.tool_carrier(robot, links)
+        if lacking:
+            refusals.append(lacking[1])
+    for joint in robot["joints"]:
+        jid, jtype = joint["joint_id"], joint["type"]
+        refusals += [f"joint '{jid}': {words}" for words in validate.limit_faults(joint)]
         if jtype in validate.NEEDS_AXIS and validate.axis_of(joint) is None:
             refusals.append(
                 f"joint '{jid}': type '{jtype}' and no axis, or one of length zero. urdfdom reads "
                 f"a joint without an <axis> as (1,0,0), which nobody established (ADR-0007)")
-        if jtype not in NEEDS_LIMIT:
+        if jtype not in validate.NEEDS_LIMITS_IN_URDF:
             continue
         limits = joint.get("limits")
         if not limits:
@@ -305,9 +406,7 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
                 f"<limit>, and emitting lower=0 upper=0 would claim the joint is "
                 f"locked at zero, which nobody established (ADR-0007)")
             continue
-        wrong, own = validate.misplaced(limits, jtype), validate.limit_fields(jtype)
-        if wrong:
-            refusals.append(f"joint '{jid}': {validate.misplaced_detail(wrong, jtype)}")
+        own = validate.limit_fields(jtype)
         if limits.get(own["lower"]) is None or limits.get(own["upper"]) is None:
             refusals.append(f"joint '{jid}': limits present but carry no travel bounds")
         if limits.get(own["effort"]) is None:
@@ -325,6 +424,15 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         if link.get("mass_g") is not None:
             element.append(ET.Comment(" The record gives a weight for this link. Add it "
                                       "here, together with its inertia. "))
+    if tool:
+        element = ET.SubElement(root, "link", {"name": tool})
+        element.append(ET.Comment(" The tool of the record, at the point where it works. URDF has "
+                                  "no word for a tool, so it is a link of its own here. "))
+        if robot["tool"].get("mass_g") is not None:
+            element.append(ET.Comment(" The record gives a weight for the tool. Add it here, "
+                                      "together with its inertia. In the record, the place of "
+                                      "that weight is measured from the link that carries the "
+                                      "tool, not from here. "))
 
     types = {joint["joint_id"]: joint["type"] for joint in robot.get("joints", [])}
     for joint in robot.get("joints", []):
@@ -333,26 +441,19 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
         ET.SubElement(element, "parent", {"link": joint["parent"]})
         ET.SubElement(element, "child", {"link": joint["child"]})
 
-        origin = joint.get("origin") or {}
-        xyz = origin.get("xyz_mm") or {}
-        rpy = origin.get("rpy_rad") or {}
-        if xyz or rpy:
-            ET.SubElement(element, "origin", {
-                "xyz": " ".join(f"{xyz.get(k, 0.0) / MM_PER_M:.9g}" for k in "xyz"),
-                "rpy": " ".join(f"{rpy.get(k, 0.0):.9g}" for k in "rpy"),
-            })
+        add_origin(element, joint.get("origin"))
         if joint.get("axis"):
             ET.SubElement(element, "axis", {
                 "xyz": " ".join(f"{joint['axis'].get(k, 0.0):.9g}" for k in "xyz")})
 
-        limits = joint.get("limits")
-        if limits and joint["type"] in NEEDS_LIMIT:
-            own, unit = validate.limit_fields(joint["type"]), in_record(joint["type"])
+        if validate.in_urdf(joint):
+            limits, own = joint["limits"], validate.limit_fields(joint["type"])
             ET.SubElement(element, "limit", {
-                "lower": f"{limits[own['lower']] / unit:.9g}",
-                "upper": f"{limits[own['upper']] / unit:.9g}",
-                "effort": f"{limits[own['effort']]:.9g}",
-                "velocity": f"{limits[own['velocity']] / unit:.9g}"})
+                name: f"{limits[own[name]] / in_record(joint['type'], name):.9g}"
+                for name in own if limits.get(own[name]) is not None})
+        elif alone := unpaired(joint):
+            element.append(ET.Comment(f" The record gives {alone[0]} for this joint and no "
+                                      f"{alone[1]}. URDF takes both or neither. "))
 
         if joint.get("mimic"):
             mimic = joint["mimic"]
@@ -364,18 +465,20 @@ def export_urdf(robot: dict) -> tuple[str | None, list]:
             if mimic.get("offset") is not None:
                 attrs["offset"] = f"{mimic['offset'] / in_record(joint['type']):.9g}"
             ET.SubElement(element, "mimic", attrs)
+    if tool:
+        element = ET.SubElement(root, "joint", {"name": TOOL_JOINT, "type": "fixed"})
+        ET.SubElement(element, "parent", {"link": carrier})
+        ET.SubElement(element, "child", {"link": tool})
+        add_origin(element, robot["tool"]["offset"])
 
     xml = minidom.parseString(ET.tostring(root)).toprettyxml(indent="  ")
     header = ("<!-- Exported by ClawBot. Lengths are metres (REP-103); the source\n"
               "     record is millimetres (ADR-0005). Provenance does not survive:\n"
               "     URDF has nowhere to record where a joint limit came from. -->\n")
-    left_out = weights_left_out(robot)
-    if left_out:
+    if weights_left_out(robot):
         # No id in here: one may contain `--`, which XML does not allow in a comment.
-        text = ("This file has no weights. Where the source record has one for a link, the "
-                "link says so below. "
-                + ("The record has one for the tool, and the tool itself is not in this file. "
-                   if "the tool" in left_out else "") + NO_WEIGHT)
+        text = ("This file has no weights. Where the source record has one, the link says so "
+                "below. " + NO_WEIGHT)
         header += textwrap.fill(f"<!-- {text} -->", 78, subsequent_indent="     ") + "\n"
     lines = xml.splitlines()
     return lines[0] + "\n" + header + "\n".join(lines[1:]) + "\n", []
@@ -423,17 +526,15 @@ def main() -> int:
         print(f"REFUSED: cannot export '{args.robot_id}' as URDF.\n", file=sys.stderr)
         for refusal in refusals:
             print(f"  {refusal}", file=sys.stderr)
-        print(f"\nThis is ADR-0007 working, not a bug. URDF has no way to say "
-              f"'unknown' for a\nlimit, so a record honest about what nobody sourced has no "
-              f"valid representation\nin it. Fill in the sources, or keep the record and "
-              f"lose the export.", file=sys.stderr)
+        print(f"\n{textwrap.fill(REFUSED, 78)}", file=sys.stderr)
         return 1
     print(xml)
-    left_out = weights_left_out(robot)
-    for part in left_out:
-        print(f"note: the weight of {part} is not in this file", file=sys.stderr)
-    if left_out:
-        print(f"\n{len(left_out)} note(s) above. {NO_WEIGHT}", file=sys.stderr)
+    weights, limits = weights_left_out(robot), limits_left_out(robot)
+    for part in [*(f"the weight of {name}" for name in weights), *limits]:
+        print(f"note: {part} is not in this file", file=sys.stderr)
+    if weights or limits:
+        why = " ".join(filter(None, (weights and NO_WEIGHT, limits and NO_LIMIT)))
+        print(f"\n{len(weights) + len(limits)} note(s) above. {why}", file=sys.stderr)
     return 0
 
 

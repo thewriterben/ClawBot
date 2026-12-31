@@ -119,6 +119,15 @@ def test_reach_samples_no_joint_between_stops_in_the_wrong_unit():
     assert "lower_mm, upper_mm are for a joint that slides" in answer["detail"]
 
 
+def test_a_stop_in_the_wrong_unit_is_not_called_too_large():
+    """In radians, 90 is more than any joint turns. On a slide it is no angle at all."""
+    robot = with_limits(planar_arm(), 0, lower_rad=-90, upper_rad=90)
+    robot["joints"][0]["type"] = "prismatic"
+    answer = kin.reach_verdict(robot, (200, 0, 0), 20, 2000, 1)
+    assert (answer["verdict"], answer["missing"]) == ("incomplete", "joint 'j1'")
+    assert "lower_rad, upper_rad are for a joint that turns" in answer["detail"]
+
+
 def test_half_a_range_in_each_unit_is_no_range():
     robot = with_limits(planar_arm(), 0, lower_rad=-1, upper_mm=90)
     assert kin.reach_verdict(robot, (200, 0, 0), 20, 2000, 1)["verdict"] == "incomplete"
@@ -206,12 +215,19 @@ def test_a_slide_is_exported_in_metres_and_newtons():
 def test_export_refuses_a_number_in_the_other_unit(jtype, own, other):
     for field, value in other.items():
         xml, refusals = urdf.export_urdf(one_joint(jtype, **own, **{field: value}))
-        assert xml is None and len(refusals) == 1 and f"joint 'j1': {field} is for" in refusals[0]
+        assert xml is None and len(refusals) == 1
+        assert f"joint 'j1': limits: {field} is for" in refusals[0]
 
 
 def test_export_refuses_a_stop_that_is_null():
+    """And one that is not there, which is how a record says that nobody knows it."""
     robot = exportable_robot()
-    robot["joints"][0]["limits"]["lower_rad"] = None
+    limits = robot["joints"][0]["limits"]
+    limits["lower_rad"] = None
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None
+    assert refusals == ["joint 'j1': limits.lower_rad is null; it has to be a finite number"]
+    del limits["lower_rad"]
     xml, refusals = urdf.export_urdf(robot)
     assert xml is None and "no travel bounds" in refusals[0]
 

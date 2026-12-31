@@ -1193,3 +1193,26 @@ concerned says so in the file, and the command line and the MCP server name it.
 **A link without a weight is not a link of 0 g.** PyBullet counts it as 1 kg, and the converter of
 Gazebo leaves it out with what hangs on it. So the file asks for weight and inertia before a
 simulation.
+
+## [2026-12-31] decision | No answer over a record that is not what its schema says
+
+Source: the code and the schemas. -> ADR-0034
+
+`validate.py` did not read the schemas, so a field that no schema knows passed. The scripts that
+answer did not see it either, and `fk` gave a place over a joint that leads to a link nobody
+declared. Every record is held against its schema now, and an answer over a faulty part is
+`incomplete`.
+
+**A number without a source stops more than a placeholder does.** A placeholder says that the
+source is missing. A number without one says nothing about itself.
+
+## [2026-12-31] decision | The tool is a link of its own in a URDF file
+
+Source: the code; urdfdom's `joint.cpp` and `urdf.xsd` at `bfcf29f`; ROS-Industrial's
+`ur_macro.xacro` at `f2f8613`. Read, not run. -> ADR-0035
+
+URDF has no word for a tool. The export left it out, and said so only where it had a weight. It is
+a link on a fixed joint now, at the offset of the record.
+
+**A 0 for effort or velocity can mean that nobody said.** The XSD has it as the default, so the
+import stores unknown. An export writes both or neither, because urdfdom refuses one alone.

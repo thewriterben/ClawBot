@@ -27,7 +27,7 @@ def robot(joints, tool):
     return {
         "schema_version": 0, "robot_id": "two-ends", "kind": "arm", "base_link": "base",
         "links": [{"link_id": lid, "part_id": "mechanical/x", "mass_g": 0, "source": SRC}
-                  for lid in ("base", *(j["child"] for j in joints))],
+                  for lid in dict.fromkeys(("base", *(j["child"] for j in joints)))],
         "joints": joints, "tool": tool, "source": SRC,
     }
 

@@ -31,14 +31,15 @@ ASKED = (("kinematics.py", "fk", "t"), ("kinematics.py", "reach", "t"),
 
 def arm(attached_to="l1") -> dict:
     return {
-        "robot_id": "t", "base_link": "base",
+        "schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base",
+        "source": SRC,
         "links": [{"link_id": "base", "source": SRC},
                   {"link_id": "l1", "mass_g": 0, "source": SRC}],
         "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base", "child": "l1",
-                    "axis": {"x": 0, "y": 0, "z": 1}, "source": SRC,
+                    "origin": {}, "axis": {"x": 0, "y": 0, "z": 1}, "source": SRC,
                     "limits": {"lower_rad": 0, "upper_rad": math.pi / 2, "effort_nm": 10,
                                "source": SRC}}],
-        "tool": {"offset": {"xyz_mm": {"x": 100}}, "attached_to": attached_to,
+        "tool": {"offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}}, "attached_to": attached_to,
                  "mass_g": 0, "source": SRC},
     }
 
@@ -47,8 +48,9 @@ def ask(robot: dict, script: str, *args: str, **others: dict) -> subprocess.Comp
     """Start a copy of the script that finds this robot and no other in its `data/`.
     `others` are the records it finds besides, one for each folder that is named."""
     with tempfile.TemporaryDirectory() as folder:
-        shutil.copytree(ROOT / "scripts", Path(folder) / "scripts",
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        for part in "scripts", "schema":
+            shutil.copytree(ROOT / part, Path(folder) / part,
+                            ignore=shutil.ignore_patterns("__pycache__"))
         for directory, record in {"robots": robot, **others}.items():
             path = Path(folder) / "data" / directory / "t.json"
             path.parent.mkdir(parents=True)
@@ -209,6 +211,26 @@ def test_an_export_names_each_part_whose_weight_it_leaves_out():
         notes = [line for line in said.stderr.splitlines() if line.startswith("note: ")]
         assert notes == [f"note: the weight of {part} is not in this file" for part in named]
         assert ("ADR-0033" in said.stderr) == bool(named)
+
+
+def test_an_export_names_the_torque_that_it_leaves_out():
+    """URDF takes the torque and the speed of a joint together, and this record has only one."""
+    robot = arm()
+    robot["joints"][0].update(type="continuous", limits={"effort_nm": 5, "source": SRC})
+    del robot["links"][1]["mass_g"], robot["tool"]["mass_g"]
+    said = ask(robot, "urdf.py", "export", "t")
+    assert said.returncode == 0 and ET.fromstring(said.stdout).find(".//limit") is None, said
+    assert " ".join(said.stderr.split()) == (
+        "note: effort_nm of joint 'j1' is not in this file 1 note(s) above. "
+        "URDF takes the torque and the speed of a joint together, or neither (ADR-0035).")
+
+
+def test_a_refused_export_says_what_is_wrong_and_writes_nothing():
+    """What a person saves from the answer would be a URDF file, so there is none (ADR-0034)."""
+    said = ask({**arm(), "payload_kg": 5}, "urdf.py", "export", "t")
+    assert (said.returncode, said.stdout) == (1, "")
+    assert "unknown field 'payload_kg'" in said.stderr
+    assert "what the record lacks, or what is wrong in it" in said.stderr
 
 
 if __name__ == "__main__":
