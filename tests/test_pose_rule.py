@@ -54,7 +54,8 @@ def cable(monkeypatch, tmp_path):
     def write(**run):
         run = {"run_id": "wrist", "crosses": ["j1"], "permits_full_travel": False, **run}
         (folder / "h.json").write_text(
-            json.dumps({"robot_id": "planar", "routing": [run]}), encoding="utf-8")
+            json.dumps({"robot_id": "planar", "source": SRC, "routing": [run]}),
+            encoding="utf-8")
 
     write(travel_limit=[STOP])
     return write
@@ -149,7 +150,7 @@ def test_every_harness_record_of_the_robot_counts(cable):
     """It may have several, and the one with the cable need not be the first or the last."""
     for name in ("a.json", "z.json"):
         (kin.ROOT / "data" / "harnesses" / name).write_text(
-            json.dumps({"robot_id": "planar", "routing": []}), encoding="utf-8")
+            json.dumps({"robot_id": "planar", "source": SRC, "routing": []}), encoding="utf-8")
     assert "cable run 'wrist'" in refusal(arm(), {"j1": .5})
     cable(permits_full_travel=None)
     assert "'wrist' across joint 'j1': nobody has said" in kin.harness_status(arm())
@@ -226,7 +227,7 @@ def test_a_record_with_no_cable_across_a_joint_is_not_a_missing_record(cable):
     cable(crosses=[])
     assert kin.harness_status(arm()) == "harness declares no runs crossing joints"
     record = kin.ROOT / "data" / "harnesses" / "h.json"
-    record.write_text(json.dumps({"robot_id": "planar"}), encoding="utf-8")
+    record.write_text(json.dumps({"robot_id": "planar", "source": SRC}), encoding="utf-8")
     assert kin.harness_status(arm()) == "harness declares no runs crossing joints"
     assert "no harness record" in kin.harness_status({**arm(), "robot_id": "another"})
 
@@ -309,7 +310,7 @@ def test_reach_stops_where_the_cable_stops(cable):
 @pytest.mark.parametrize("stops, tried", [
     ((-9.0, 9.0), (-math.pi, math.pi)),
     ((-9.0, 1.0), (1 - 2 * math.pi, 1.0)),      # to point at 2 rad it turns back, to 2 - 2 pi
-    ((4.0, 20.0), (4.0, 4 + 2 * math.pi)),
+    ((4.0, 12.0), (4.0, 4 + 2 * math.pi)),
     ((0.0, 6.0), (0.0, 6.0)),
     ((-9.0, -4.0), (-9.0, -4.0)),
 ])

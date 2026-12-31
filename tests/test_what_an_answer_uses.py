@@ -100,7 +100,8 @@ def test_an_effort_nobody_sourced_is_no_capacity():
 
 def motor(data, *rows, source=SRC):
     """The lever with 1 kg on it, turned by a motor that publishes these torques."""
-    data("actuators", actuator_id="servo", source=source, continuous_torque_nm=list(rows))
+    data("actuators", actuator_id="servo", source=source, continuous_torque_nm=[
+        {"how_determined": "the maker's rating", **row} for row in rows])
     data("harnesses", robot_id="lever", source=SRC, power={"supply_volts": 12.0})
     robot = single_joint(tool_mass_g=1000)
     robot["joints"][0]["actuator_id"] = "servo"
@@ -235,9 +236,27 @@ def test_an_export_takes_no_limit_that_nobody_sourced():
     robot["joints"][0]["limits"]["source"] = TODO
     xml, refusals = urdf.export_urdf(robot)
     assert xml is None and "the limits of joint 'j1'" in refusals[0]
-    # A continuous joint is written without its limits, so they stop nothing.
-    robot["joints"][0]["type"] = "continuous"
-    assert urdf.export_urdf(robot)[0]
+    # A joint that turns without stops: its torque and its speed are written together, and one
+    # of them alone is not, so then its source stops nothing (ADR-0035).
+    joint = robot["joints"][0]
+    joint.update(type="continuous",
+                 limits={"effort_nm": 1, "velocity_rad_s": 1, "source": TODO})
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None and "the limits of joint 'j1'" in refusals[0]
+    del joint["limits"]["velocity_rad_s"]
+    xml, refusals = urdf.export_urdf(robot)
+    assert refusals == [] and "TODO" not in xml
+
+
+def test_an_export_takes_no_tool_that_nobody_sourced():
+    """Its offset is in the file (ADR-0035)."""
+    robot = single_joint()
+    robot["joints"][0]["limits"]["velocity_rad_s"] = 1
+    robot["tool"] = {"offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}}, "source": SRC}
+    assert urdf.export_urdf(robot)[1] == []
+    robot["tool"]["source"] = TODO
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None and len(refusals) == 1 and "TODO(source) - tool." in refusals[0]
 
 
 def test_a_link_that_nobody_sourced_stops_no_export():
@@ -283,7 +302,7 @@ def on_a_lift(**lever):
     robot["joints"][0]["parent"] = "carriage"
     robot["joints"].append({
         "joint_id": "lift", "type": "prismatic", "parent": "base", "child": "carriage",
-        "axis": {"x": 0, "y": 0, "z": 1}, "source": SRC,
+        "origin": {}, "axis": {"x": 0, "y": 0, "z": 1}, "source": SRC,
         "limits": {"lower_mm": 0, "upper_mm": 300, "source": SRC}})
     return robot
 

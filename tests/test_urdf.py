@@ -10,6 +10,8 @@ about what URDF can and cannot express is exercised here against a real document
 """
 from __future__ import annotations
 
+import json
+import math
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -261,6 +263,8 @@ def test_imported_tool_is_null_and_says_why():
     robot, _ = imported('<robot name="r"><link name="base"/></robot>')
     assert robot["tool"] is None
     assert "meaningless" in robot["note"]
+    # A file that ClawBot wrote has the tool as a link, so its offset is in the record already.
+    assert "a second one would count it twice" in robot["note"]
 
 
 # ----------------------------------------------------- export: refuse, do not default
@@ -337,8 +341,7 @@ def test_export_leaves_a_weight_out_and_the_link_says_so():
     weight that nobody gave a place is left out like any other, and so is one of 0: a
     reader may count a link without a weight as 1 kg."""
     for weight in ({"mass_g": 250, "center_of_mass_mm": {"x": 50, "y": 0, "z": 10}},
-                   {"mass_g": 250}, {"mass_g": 250, "center_of_mass_mm": {"x": 50, "z": 10}},
-                   {"mass_g": 0}):
+                   {"mass_g": 250}, {"mass_g": 0}):
         robot = exportable_robot()
         robot["links"][1] = {"link_id": "arm", "source": SRC, **weight}
         xml, refusals = urdf.export_urdf(robot)
@@ -349,16 +352,153 @@ def test_export_leaves_a_weight_out_and_the_link_says_so():
         assert urdf.weights_left_out(robot) == ["link 'arm'"], weight
 
 
+def endless_robot(**numbers) -> dict:
+    """`exportable_robot` with a joint that turns without stops, and these numbers for it."""
+    robot = exportable_robot()
+    robot["joints"][0].update(type="continuous", limits={**numbers, "source": SRC})
+    return robot
+
+
+def test_a_joint_without_stops_keeps_its_torque_and_speed():
+    """Both were left out, and nothing said so (ADR-0035)."""
+    xml, refusals = urdf.export_urdf(endless_robot(effort_nm=2.0, velocity_rad_s=3.0))
+    assert refusals == [] and '<limit effort="2" velocity="3"/>' in xml
+    robot, notes = imported(xml)
+    back = dict(robot["joints"][0]["limits"])
+    assert back.pop("source") and back == {"effort_nm": 2.0, "velocity_rad_s": 3.0}
+    assert not any("<limit>" in note for note in notes)
+
+
+def test_one_of_the_two_alone_is_left_out_and_the_file_says_so():
+    """urdfdom takes a <limit> with both or none at all."""
+    for field, other in (("effort_nm", "velocity_rad_s"), ("velocity_rad_s", "effort_nm")):
+        robot = endless_robot(**{field: 2.0})
+        xml, refusals = urdf.export_urdf(robot)
+        assert refusals == [] and "<limit" not in xml
+        assert f"The record gives {field} for this joint and no {other}." in xml
+        assert urdf.limits_left_out(robot) == [f"{field} of joint 'j1'"]
+
+
+def test_nothing_is_said_of_a_joint_without_stops_and_without_numbers():
+    robot = exportable_robot()
+    robot["joints"][0].update(type="continuous", limits=None)
+    xml, refusals = urdf.export_urdf(robot)
+    assert refusals == [] and "<limit" not in xml and "for this joint" not in xml
+    assert urdf.limits_left_out(robot) == []
+
+
+def with_a_limit(jtype: str, limit: str) -> str:
+    """A file with one joint, and this text for what is in its <limit>."""
+    return ('<robot name="r"><link name="base"/><link name="arm"/>'
+            f'<joint name="j1" type="{jtype}"><parent link="base"/><child link="arm"/>'
+            f'<axis xyz="0 0 1"/><limit {limit}/></joint></robot>')
+
+
+def test_an_effort_or_a_velocity_of_zero_comes_in_as_unknown():
+    """The format's own schema puts a 0 where nobody gave one, so a 0 says nothing. Neither does
+    a number below 0, or one that is not finite (ADR-0035)."""
+    for said in ("0", "0.0", "-1", "nan", "inf"):
+        both = f'effort="{said}" velocity="{said}"'
+        robot, notes = imported(with_a_limit("revolute", f'lower="-1" upper="1" {both}'))
+        limits = dict(robot["joints"][0]["limits"])
+        assert limits.pop("source") and limits == {"lower_rad": -1, "upper_rad": 1}, said
+        told = [note for note in notes if "imported as UNKNOWN" in note]
+        assert len(told) == 1 and both in told[0], said
+
+
+def test_a_joint_without_stops_gets_none_from_a_file():
+    """urdfdom's own export writes lower and upper into every <limit> (ADR-0035)."""
+    for stops in ('lower="0" upper="0"', 'lower="-1" upper="1"', 'upper="1"'):
+        robot, notes = imported(with_a_limit("continuous", f'{stops} effort="2" velocity="3"'))
+        limits = dict(robot["joints"][0]["limits"])
+        assert limits.pop("source") and limits == {"effort_nm": 2, "velocity_rad_s": 3}, stops
+        assert len([note for note in notes if "the stops of joint 'j1'" in note]) == 1, stops
+
+
+def test_one_stop_alone_is_kept_and_the_other_is_unknown():
+    """Both were dropped, the one that the file gives as well."""
+    for given, gone in (("lower", "upper"), ("upper", "lower")):
+        robot, notes = imported(with_a_limit("revolute", f'{given}="0.5" effort="2" velocity="3"'))
+        limits = robot["joints"][0]["limits"]
+        assert limits[f"{given}_rad"] == 0.5 and f"{gone}_rad" not in limits
+        assert any(f"present with no {gone}. urdfdom reads that as 0" in note for note in notes)
+
+
+def test_two_stops_of_zero_are_kept_with_a_word_about_them():
+    """The file may mean it, and nothing in it tells."""
+    robot, notes = imported(with_a_limit("revolute", 'lower="0" upper="0" effort="2" velocity="3"'))
+    limits = robot["joints"][0]["limits"]
+    assert limits["lower_rad"] == limits["upper_rad"] == 0
+    assert len([note for note in notes if "lower and upper 0" in note]) == 1
+
+
+def test_two_names_that_become_one_are_said_and_never_written():
+    """`arm_1` and `arm-1` are two links in a file and one id here."""
+    robot, notes = imported(
+        '<robot name="r"><link name="base"/><link name="arm_1"/><link name="arm-1"/>'
+        '<joint name="j1" type="fixed"><parent link="base"/><child link="arm_1"/></joint>'
+        '<joint name="j2" type="fixed"><parent link="base"/><child link="arm-1"/></joint></robot>')
+    assert any("duplicate link_id 'arm-1'" in note for note in notes)
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None and any("duplicate link_id 'arm-1'" in said for said in refusals)
+
+
+GONE = object()
+FAULTY = [
+    (("joints", 0, "origin", "xyz_mm", "x"), float("nan"), "origin.xyz_mm.x is NaN"),
+    (("joints", 0, "origin", "xyz_mm"), {"x": 100}, "missing required field 'origin.xyz_mm.y'"),
+    (("joints", 0, "limits", "effort_nm"), float("nan"), "limits.effort_nm is NaN"),
+    (("joints", 0, "limits", "effort_nm"), 0, "limits.effort_nm is 0"),
+    (("joints", 0, "limits", "velocity_rad_s"), -1, "limits.velocity_rad_s is -1"),
+    (("joints", 0, "limits", "lower_rad"), 2, "limits.lower_rad (2) exceeds upper_rad (1.5)"),
+    (("joints", 0, "limits", "lower_rad"), -90, "If this is degrees, it is -1.5708 rad"),
+    (("joints", 0, "limits", "lower_deg"), -90, "unknown field 'limits.lower_deg'"),
+    (("joints", 0, "limits", "source"), GONE, "joint 'j1' limits: no source"),
+    (("joints", 0, "source"), GONE, "joint 'j1': missing required field 'source'"),
+    (("joints", 0, "source", "citation"), " ", "its source has no citation"),
+    (("joints", 0, "type"), "hinge", 'type is "hinge"'),
+    (("joints", 0, "type"), "fixed", "type 'fixed' carries limits"),
+    (("joints", 0, "type"), "continuous", "carries lower_rad, upper_rad"),
+    (("joints", 0, "mimic"), {"joint": "nobody"}, "mimic names joint 'nobody'"),
+    (("joints", 0, "mimic"), {"joint": "j1"}, "mimic names itself"),
+    (("links", 0, "link_id"), "arm", "duplicate link_id 'arm'"),
+    (("links", 1, "source"), GONE, "link 'arm': no source"),
+    (("links", 1, "center_of_mass_mm"), {"x": 50, "z": 10}, "'center_of_mass_mm.y'"),
+    (("links",), GONE, "missing required field 'links'"),
+    (("joints",), 5, "joints is 5; it has to be an array"),
+    (("robot_id",), GONE, "missing required field 'robot_id'"),
+    (("base_link",), GONE, "missing required field 'base_link'"),
+    (("source",), GONE, "missing required field 'source'"),
+    (("tool",), {"mass_g": 40, "source": SRC}, "missing required field 'tool.offset'"),
+    (("payload_kg",), 5, "unknown field 'payload_kg'"),
+]
+
+
+def test_nothing_is_written_from_a_record_that_is_not_what_its_schema_says():
+    """Most of these were written as if they were, and some ended in a traceback (ADR-0034)."""
+    for path, value, words in FAULTY:
+        robot = json.loads(json.dumps(exportable_robot()))
+        *way, last = path
+        part = robot
+        for step in way:
+            part = part[step]
+        if value is GONE:
+            del part[last]
+        else:
+            part[last] = value
+        xml, refusals = urdf.export_urdf(robot)
+        assert xml is None and any(words in said for said in refusals), (path, value, refusals)
+
+
 def test_every_part_with_a_weight_is_named():
-    """The tool as well. The file has no tool, so nothing in it would show that a weight
-    is missing there."""
+    """The tool as well, whose link says so like any other."""
     robot = exportable_robot()
     robot["links"][0]["mass_g"] = 900
-    robot["tool"] = {"offset": {}, "mass_g": 40, "source": SRC}
-    xml, _ = urdf.export_urdf(robot)
-    assert urdf.weights_left_out(robot) == ["link 'base'", "link 'arm'", "the tool"]
-    assert links_that_say_so(xml) == ["base", "arm"]
-    assert "the tool itself is not in this file" in top_of(xml)
+    for weight in (40, 0):
+        robot["tool"] = {"offset": {}, "mass_g": weight, "source": SRC}
+        xml, _ = urdf.export_urdf(robot)
+        assert urdf.weights_left_out(robot) == ["link 'base'", "link 'arm'", "the tool"]
+        assert links_that_say_so(xml) == ["base", "arm", "tool"]
 
 
 def test_a_file_that_lacks_no_weight_says_nothing_about_weights():
@@ -373,13 +513,106 @@ def test_a_name_with_two_hyphens_does_not_break_the_file():
     """`arm--2` is a valid id, and XML allows no `--` inside a comment."""
     robot = exportable_robot()
     robot["links"][1]["link_id"] = robot["joints"][0]["child"] = "arm--2"
+    robot["tool"] = {"tool_id": "tool--2", "offset": {}, "mass_g": 40, "source": SRC}
     xml, _ = urdf.export_urdf(robot)
-    assert links_that_say_so(xml) == ["arm--2"]
+    assert links_that_say_so(xml) == ["arm--2", "tool--2"]
 
 
 def test_export_carries_a_header_saying_provenance_is_lost():
     xml, _ = urdf.export_urdf(exportable_robot())
     assert "Provenance does not survive" in xml
+
+
+# -------------------------------------------------- export: the tool is a link of its own
+
+def with_a_tool(**more) -> dict:
+    """On the arm, 10 mm further along x, 20 back along y, 30 up, and turned."""
+    return exportable_robot() | {"tool": {
+        "offset": {"xyz_mm": {"x": 10, "y": -20, "z": 30},
+                   "rpy_rad": {"r": 0.1, "p": 0.2, "y": 0.3}}, "source": SRC, **more}}
+
+
+def links_of(xml: str) -> list:
+    return [link.get("name") for link in ET.fromstring(xml).iter("link")]
+
+
+def mount(xml: str) -> dict:
+    """What a file says about the joint that holds the tool."""
+    joint = ET.fromstring(xml).find("joint[@name='tool_mount']")
+    return {"type": joint.get("type")} | {part.tag: part.attrib for part in joint}
+
+
+def test_the_tool_is_a_link_of_its_own_at_its_offset():
+    """The format has no word for a tool. Without this link, a reader takes the end of the arm
+    for the end of the tool, and nothing tells it otherwise (ADR-0035)."""
+    xml, refusals = urdf.export_urdf(with_a_tool(tool_id="probe"))
+    assert refusals == [] and links_of(xml) == ["base", "arm", "probe"]
+    assert mount(xml) == {"type": "fixed", "parent": {"link": "arm"}, "child": {"link": "probe"},
+                          "origin": {"xyz": "0.01 -0.02 0.03", "rpy": "0.1 0.2 0.3"}}
+
+
+def test_a_tool_without_a_name_is_called_tool():
+    """And one without an offset gets no `<origin>`."""
+    robot = exportable_robot() | {"tool": {"offset": {}}}
+    xml, refusals = urdf.export_urdf(robot)
+    assert refusals == [] and links_of(xml) == ["base", "arm", "tool"]
+    assert mount(xml) == {"type": "fixed", "parent": {"link": "arm"}, "child": {"link": "tool"}}
+
+
+def test_a_robot_without_a_tool_gets_no_part_for_one():
+    for robot in (exportable_robot(), exportable_robot() | {"tool": None}):
+        xml, refusals = urdf.export_urdf(robot)
+        assert refusals == [] and links_of(xml) == ["base", "arm"] and "tool" not in xml
+
+
+def test_a_tool_with_the_name_of_a_link_is_refused():
+    """A file with two links of one name does not say which one a joint means."""
+    named = with_a_tool(tool_id="arm")
+    unnamed = with_a_tool()
+    unnamed["links"][1]["link_id"] = unnamed["joints"][0]["child"] = "tool"
+    for robot, name in ((named, "arm"), (unnamed, "tool")):
+        xml, refusals = urdf.export_urdf(robot)
+        assert xml is None and len(refusals) == 1
+        assert f"with the name '{name}'" in refusals[0] and "tool_id" in refusals[0]
+        robot["tool"]["tool_id"] = "probe"
+        assert links_of(urdf.export_urdf(robot)[0]) == ["base", name, "probe"]
+
+
+def test_no_joint_of_a_record_is_called_like_the_one_that_holds_the_tool():
+    """An id has no `_`, so the two never meet in a file."""
+    robot = with_a_tool()
+    robot["joints"][0]["joint_id"] = urdf.TOOL_JOINT
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None and "joint_id" in refusals[0]
+
+
+def test_the_tool_hangs_on_the_link_that_the_record_names():
+    """Two fingers are two ends. Which one has the tool, or whether the palm has it, only the
+    record can say (ADR-0029)."""
+    robot = with_a_tool()
+    for name in ("finger", "thumb"):
+        robot["links"].append({"link_id": name, "source": SRC})
+        robot["joints"].append({"joint_id": f"to-{name}", "type": "fixed", "parent": "arm",
+                                "child": name, "origin": {}, "source": SRC})
+    xml, refusals = urdf.export_urdf(robot)
+    assert xml is None and len(refusals) == 1 and "2 ends (finger, thumb)" in refusals[0]
+    for name in ("thumb", "arm"):
+        robot["tool"]["attached_to"] = name
+        xml, refusals = urdf.export_urdf(robot)
+        assert refusals == [] and mount(xml)["parent"] == {"link": name}
+    robot["tool"]["attached_to"] = "gone"
+    assert urdf.export_urdf(robot) == (None, ["tool.attached_to 'gone' is not a declared link"])
+    # Without a tool there is nothing to ask.
+    robot["tool"] = None
+    assert urdf.export_urdf(robot)[1] == []
+
+
+def test_a_broken_tree_is_the_only_fault():
+    """Where the arm ends cannot be asked then, so nothing is said of the tool."""
+    for robot in with_a_tool(), with_a_tool(attached_to="loose"):
+        robot["links"].append({"link_id": "loose", "source": SRC})
+        xml, refusals = urdf.export_urdf(robot)
+        assert xml is None and len(refusals) == 1 and "loose" in refusals[0], refusals
 
 
 # ------------------------------------------------------------------- the round trip
@@ -406,6 +639,19 @@ def test_structure_survives_the_round_trip():
     # The weight does not survive. Absent is right here, and a 0 would be a claim.
     assert original["links"][1]["mass_g"] == 250
     assert not {"mass_g", "center_of_mass_mm"} & set(back["links"][1])
+
+
+def test_the_end_of_the_tool_is_the_same_point_after_the_round_trip():
+    """The arm stands on (100, 0, 50). After a quarter turn, 10 along x is 10 along y, and 20
+    back along y is 20 along x. The tool comes back as a link, which is then the end."""
+    original = with_a_tool(tool_id="probe")
+    original["joints"][0]["limits"]["upper_rad"] = 2
+    xml, _ = urdf.export_urdf(original)
+    back, _ = urdf.import_urdf(write(xml), "exportable")
+    assert back["tool"] is None and back["links"][-1]["link_id"] == "probe"
+    for robot in (original, back):
+        answer = kinematics.fk_verdict(robot, {"j1": math.pi / 2})
+        assert [round(c, 3) for c in answer["tool_mm"]] == [120, 10, 80], answer
 
 
 def test_provenance_does_not_survive_the_round_trip():

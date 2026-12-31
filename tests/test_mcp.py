@@ -211,12 +211,13 @@ REFUSED = (
 
 def _one_joint(lower: float) -> str:
     """Enough of a record for these: a pose or a target is refused before anything is
-    computed."""
-    source = {"citation": "test fixture"}
-    return json.dumps({"robot_id": "t", "base_link": "base", "joints": [
-        {"joint_id": "j", "type": "revolute", "parent": "base", "child": "l",
-         "axis": {"x": 0, "y": 0, "z": 1}, "source": source,
-         "limits": {"lower_rad": lower, "upper_rad": 1, "source": source}}]})
+    computed. What an answer reads has to be whole all the same (ADR-0034)."""
+    cited = {"source": {"citation": "test fixture"}}
+    return json.dumps({"robot_id": "t", "base_link": "base", **cited,
+                       "links": [{"link_id": "base"}, {"link_id": "l"}], "joints": [
+        {"joint_id": "j", "type": "revolute", "parent": "base", "child": "l", "origin": {},
+         "axis": {"x": 0, "y": 0, "z": 1}, **cited,
+         "limits": {"lower_rad": lower, "upper_rad": 1, **cited}}]})
 
 
 BARE = _one_joint(-1)
@@ -288,12 +289,48 @@ def test_an_export_names_each_part_whose_weight_it_leaves_out():
     server = load()
     robot = json.loads(BARE)
     robot["joints"][0]["limits"].update(effort_nm=1, velocity_rad_s=1)
-    robot["links"] = [{"link_id": "base"}, {"link_id": "l", "mass_g": 250}]
+    cited = {"source": robot["source"]}
+    robot["links"] = [{"link_id": "base"}, {"link_id": "l", "mass_g": 250, **cited}]
     for tool, named in ((None, ["link 'l'"]),
-                        ({"offset": {}, "mass_g": 0}, ["link 'l'", "the tool"])):
+                        ({"offset": {}, "mass_g": 0, **cited}, ["link 'l'", "the tool"])):
         with _only_robot(server, json.dumps({**robot, "tool": tool})):
             answer = server.export_urdf("t")
         assert answer["verdict"] == "exported" and answer["weights_left_out"] == named
+        assert answer["limits_left_out"] == []
+
+
+def test_an_export_has_the_tool_as_a_link_of_its_own():
+    """Whoever gets the file sees where the tool ends, not only where the arm does (ADR-0035)."""
+    server = load()
+    robot = json.loads(BARE)
+    robot["joints"][0]["limits"].update(effort_nm=1, velocity_rad_s=1)
+    robot["tool"] = {"tool_id": "probe", "offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
+                     "source": robot["source"]}
+    with _only_robot(server, json.dumps(robot)):
+        answer = server.export_urdf("t")
+    assert answer["verdict"] == "exported" and '<child link="probe"/>' in answer["urdf"]
+    assert '<origin xyz="0.1 0 0" rpy="0 0 0"/>' in answer["urdf"]
+
+
+def test_an_export_names_the_torque_or_the_speed_that_it_leaves_out():
+    """A joint that turns without stops, and the record has only one of the two (ADR-0035)."""
+    server = load()
+    robot = json.loads(BARE)
+    robot["joints"][0].update(type="continuous",
+                              limits={"effort_nm": 1, "source": robot["source"]})
+    with _only_robot(server, json.dumps(robot)):
+        answer = server.export_urdf("t")
+    assert answer["verdict"] == "exported" and "<limit" not in answer["urdf"]
+    assert answer["limits_left_out"] == ["effort_nm of joint 'j'"]
+
+
+def test_an_export_refuses_a_record_that_is_not_what_its_schema_says():
+    """That is an answer, not an error: it says which field (ADR-0034)."""
+    server = load()
+    with _only_robot(server, json.dumps({**json.loads(BARE), "payload_kg": 5})):
+        answer = server.export_urdf("t")
+    assert answer["verdict"] == "refused" and "ADR-0007" in answer["detail"]
+    assert any("unknown field 'payload_kg'" in said for said in answer["refusals"])
 
 
 def test_an_amount_that_is_not_finite_is_refused():
@@ -327,7 +364,9 @@ def test_a_damaged_record_is_a_fault_not_a_refusal():
 def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
     """`incomplete` names the missing input here as it does everywhere else."""
     server = load()
-    record = {"robot_id": "t", "base_link": "base", "tool": {"attached_to": "gone"}}
+    cited = {"source": {"citation": "test fixture"}}
+    record = {"robot_id": "t", "base_link": "base", "links": [{"link_id": "base"}],
+              "joints": [], "tool": {"offset": {}, "attached_to": "gone", **cited}, **cited}
     with _only_robot(server, json.dumps(record)):
         for tool in (server.forward_kinematics, server.hold):
             verdict = tool("t")
@@ -353,9 +392,11 @@ def test_no_pose_is_a_pose_and_is_checked_like_one():
 def test_several_ends_and_none_named_is_an_answer_not_an_error():
     """The caller asked well and the record is short of one field, so the answer names it."""
     server = load()
-    record = {"robot_id": "t", "base_link": "base", "joints": [
+    cited = {"source": {"citation": "test fixture"}}
+    record = {"robot_id": "t", "base_link": "base", **cited,
+              "links": [{"link_id": link} for link in ("base", "left", "right")], "joints": [
         {"joint_id": f"j-{side}", "type": "fixed", "parent": "base", "child": side,
-         "source": {"citation": "test fixture"}} for side in ("left", "right")]}
+         "origin": {}, **cited} for side in ("left", "right")]}
     with _only_robot(server, json.dumps(record)):
         for tool, more in ((server.forward_kinematics, {}), (server.reach, {}),
                            (server.hold, {}), (server.can_it, {"target_mm": "0,0,0"})):
@@ -371,9 +412,12 @@ def test_fk_answers_only_from_numbers_with_a_source():
 
     def ask(joint, tool):
         record = {"robot_id": "t", "base_link": "base",
+                  "source": {"citation": "test fixture"},
+                  "links": [{"link_id": "base"}, {"link_id": "l1"}],
                   "joints": [{"joint_id": "j1", "type": "fixed", "parent": "base",
-                              "child": "l1", "source": {"citation": joint}}],
-                  "tool": {"offset": {"xyz_mm": {"x": 100}}, "source": {"citation": tool}}}
+                              "child": "l1", "origin": {}, "source": {"citation": joint}}],
+                  "tool": {"offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
+                           "source": {"citation": tool}}}
         with _only_robot(server, json.dumps(record)):
             return server.forward_kinematics("t")
 
@@ -417,7 +461,8 @@ def test_validate_reports_a_joint_whose_actuator_has_no_record():
              "links": [{"link_id": "base", "part_id": "m/x", **cited},
                        {"link_id": "l1", "part_id": "m/x", **cited}],
              "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base", "child": "l1",
-                         "axis": {"z": 1}, "limits": None, "actuator_id": "a", **cited}]}
+                         "origin": {}, "axis": {"x": 0, "y": 0, "z": 1}, "limits": None,
+                         "actuator_id": "a", **cited}]}
     actuator = {"schema_version": 0, "actuator_id": "a", "type": "hobby-servo", **cited}
     with _only_robot(server, json.dumps(robot)):
         assert server.validate()["failures"] == [

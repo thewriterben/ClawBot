@@ -1,14 +1,4 @@
 {
-  "_fixture": [
-    "NOT OWNED HARDWARE. Exercises the dc-gearmotor type, and finds a gap while doing it.",
-    "",
-    "This one is PARTIAL. The stall figure and the no-load speed fit the existing",
-    "voltage-indexed rows exactly. What has no home is Pololu's third published figure:",
-    "a GEARBOX torque limit of 4 kg-cm, which at this ratio is BELOW the 4.7 kg-cm the",
-    "motor can stall at - so it is the binding constraint on the whole actuator and the",
-    "schema cannot record it. See the note, and Knowledge/concepts/open-questions.md."
-  ],
-
   "schema_version": 0,
   "actuator_id": "fixture-pololu-25d-34-1",
   "make": "Pololu",
@@ -79,5 +69,5 @@
     "retrieved": "2026-08-23"
   },
 
-  "note": "THE GAP THIS FIXTURE EXPOSED, NOW CLOSED BY ADR-0027. The 4 kg-cm figure lives in gearbox.torque_limit and no longer sits in this note for want of a field.\n\nWHY IT IS A CEILING AND NOT A CAPACITY, which is the whole of ADR-0027. Pololu says 'do not exceed'; continuous_torque_nm means 'can sustain'. Different claims. The proof is at the other end of the family: the 9.7:1 HP variant stalls at 3.9 kg-cm while the ceiling is 4 kg-cm, so treating the ceiling as a capacity would promise a torque that motor cannot produce at all.\n\nAND THAT THE FIGURE DOES NOT MOVE is what proves it belongs to the geartrain. It is identical at every ratio and every power tier in the 25D family - a motor thermal rating would vary with both.\n\ncontinuous_torque_nm is STILL null, and capacity is still underivable, because Pololu publishes no thermal rating for the motor. The real continuous torque is min(gearbox ceiling, unpublished thermal limit) and only one of those is known. What the ceiling buys is a REFUSAL: a required torque above 0.392266 N-m is a sound no, which is the same asymmetry ADR-0015 rests on.\n\nSTILL NOT CONSUMED BY A DERIVATION. hold raises incomplete on the missing continuous rating before any load is computed, so wiring the ceiling in means restructuring that path - and no robot in data/ uses a geared actuator with a limit, so the change would ship untested against real data. The cross-check in validate.py reads the field today; hold reading it is the obvious next step."
+  "note": "NOT OWNED HARDWARE. Exercises the dc-gearmotor type, and found a gap while doing it.\n\nThe stall figure and the no-load speed fit the voltage-indexed rows exactly. What had no home was Pololu's third published figure: a GEARBOX torque limit of 4 kg-cm, which at this ratio is BELOW the 4.7 kg-cm the motor can stall at - so it is the binding constraint on the whole actuator, and the schema could not record it.\n\nTHE GAP THIS FIXTURE EXPOSED, NOW CLOSED BY ADR-0027. The 4 kg-cm figure lives in gearbox.torque_limit and no longer sits in this note for want of a field.\n\nWHY IT IS A CEILING AND NOT A CAPACITY, which is the whole of ADR-0027. Pololu says 'do not exceed'; continuous_torque_nm means 'can sustain'. Different claims. The proof is at the other end of the family: the 9.7:1 HP variant stalls at 3.9 kg-cm while the ceiling is 4 kg-cm, so treating the ceiling as a capacity would promise a torque that motor cannot produce at all.\n\nAND THAT THE FIGURE DOES NOT MOVE is what proves it belongs to the geartrain. It is identical at every ratio and every power tier in the 25D family - a motor thermal rating would vary with both.\n\ncontinuous_torque_nm is STILL null, and capacity is still underivable, because Pololu publishes no thermal rating for the motor. The real continuous torque is min(gearbox ceiling, unpublished thermal limit) and only one of those is known. What the ceiling buys is a REFUSAL: a required torque above 0.392266 N-m is a sound no, which is the same asymmetry ADR-0015 rests on.\n\nSTILL NOT CONSUMED BY A DERIVATION. hold raises incomplete on the missing continuous rating before any load is computed, so wiring the ceiling in means restructuring that path - and no robot in data/ uses a geared actuator with a limit, so the change would ship untested against real data. The cross-check in validate.py reads the field today; hold reading it is the obvious next step."
 }

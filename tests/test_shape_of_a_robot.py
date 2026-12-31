@@ -45,7 +45,9 @@ def as_urdf(*joints, links):
     (["ab", "ac", "bc"], "abc", "joint 'j3': link 'c' is already the child of joint 'j2'"),
     (["ab", "bx"], "ab", "joint 'j2': child 'x' is not a declared link"),
     (["ab", "bb"], "ab", "joint 'j2': parent and child are the same link"),
-], ids=["ring", "ring beside the base", "loose part", "two parents", "no such link", "itself"])
+    (["ab"], "abb", "duplicate link_id 'b'"),
+], ids=["ring", "ring beside the base", "loose part", "two parents", "no such link", "itself",
+        "two of one name"])
 def test_a_robot_that_is_no_tree_is_named_everywhere(joints, links, fault):
     robot = joined(*joints, links=links)
     assert checks.refuses(checks.run("robot", robot), fault)
@@ -85,11 +87,15 @@ def test_a_type_nobody_knows_is_not_taken_for_a_hinge():
     robot["joints"][1]["type"] = "hinge"
     answer = kin.fk_verdict(robot, {"j1": 0, "j2": 0})
     assert (answer["verdict"], answer["missing"]) == ("incomplete", "joint 'j2'")
-    assert "unknown type 'hinge'" in answer["detail"]
+    assert 'type is "hinge"; it has to be "revolute"' in answer["detail"]
+    with pytest.raises(kin.Incomplete, match="unknown type 'hinge'"):
+        kin.forward_kinematics(robot, {})                 # whoever asks it directly
 
 
 def test_a_fixed_joint_needs_no_axis():
     robot = planar_arm()
-    robot["joints"][1].update(type="fixed", axis=None, limits=None)
+    robot["joints"][1].update(type="fixed", limits=None)
+    del robot["joints"][1]["axis"]
     close(tool_at(robot, {"j1": math.pi / 2}), (0, 200, 0), 1e-9)
-    assert not any("axis" in said for said in urdf.export_urdf(robot)[1])
+    refusals = urdf.export_urdf(robot)[1]
+    assert len(refusals) == 2 and all("joint 'j1': no limits." in said for said in refusals)

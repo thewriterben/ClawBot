@@ -19,7 +19,7 @@ python -m clawbot_mcp.server
 | `hold` | static gravity load per joint, labelled an upper bound |
 | `can_it` | the affordance verdict — four answers, none of them an unqualified yes |
 | `bill_of_parts` | the parts list in OpenBuildCore's vocabulary, with `size_is_placeholder` on every size that still cites `TODO(source)` |
-| `export_urdf` | URDF and the parts whose weight it leaves out, or what in the record stops the export |
+| `export_urdf` | URDF with the weights and the limits it leaves out, or what in the record stops the export |
 | `validate` | every rule, read-only |
 
 ## Two things about this surface
@@ -57,6 +57,10 @@ caller reads only which tool failed, and the rest is in the server's log.
 
 A joint left out of `pose_json` stands at zero. Where that is past its stop, the pose is refused
 for a joint it does not mention, and so is an empty one.
+
+A fault in a record is not a mistake of the caller. The answer is `incomplete` then, and names
+the fault: a joint that leads to a link nobody declared, a number without a source, a field
+that the schema does not know (ADR-0034).
 
 A verdict of `incomplete` or `refused` is an answer, not an error. A robot with several ends whose
 record does not say which one carries the tool gets `incomplete`, with `tool.attached_to` under

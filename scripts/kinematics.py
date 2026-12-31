@@ -22,7 +22,8 @@ make an answer true travel inside the answer**, never in documentation
   slides is named and not judged: a force holds it, and this works out torques.
 
 Any missing input makes the answer `incomplete` and **names what is missing** —
-never a default that lets the computation proceed. A question that cannot be used
+never a default that lets the computation proceed. So does a record that is not what
+its schema says, or that cannot be read (ADR-0034). A question that cannot be used
 as asked, such as a target with two numbers, or a pose that names a joint this
 robot does not have or puts one past where it stops (ADR-0029), is refused with the
 reason before anything is computed. Stdlib only.
@@ -42,6 +43,12 @@ ROOT = Path(__file__).resolve().parent.parent
 G = 9.80665                     # m/s^2, standard gravity
 MM_PER_M = 1000.0
 UNDETERMINED = {"floating", "planar"}
+
+# What an answer reads of each kind of record. A fault elsewhere, such as a note that is a
+# number, changes no answer, and `validate.py` names it.
+READS = {"robot": ("base_link", "links", "joints", "tool", "source"),
+         "harness": ("routing", "channels", "power", "source"),
+         "actuator": ("continuous_torque_nm", "gearbox", "source")}
 
 
 # ------------------------------------------------------------------ 4x4 transforms
@@ -124,12 +131,47 @@ def load_robot(robot_id: str) -> dict:
     raise SystemExit(f"no robot '{robot_id}' in data/robots/")
 
 
+def records(directory: str, kind: str, name_field: str, name: str) -> tuple[list, list]:
+    """The records in data/<directory> that have this name, as (file, record), and the files
+    that do not say what name they have, as (file, why).
+
+    Raises `Incomplete` for one that has it and is not what its schema says (ADR-0034)."""
+    found, nameless = [], []
+    for path in sorted((ROOT / "data" / directory).glob("*.json")):
+        record, why = validate.record_in(path)
+        if record is not None and not isinstance(record.get(name_field), str):
+            record, why = None, f"it has no {name_field} that is a name"
+        if record is None:
+            nameless.append((path.name, why))
+        elif record[name_field] == name:
+            fault = validate.first_fault(record, kind, READS[kind])
+            if fault:
+                raise Incomplete(f"{kind} record {path.name}",
+                                 ": ".join(filter(None, (fault.entry, fault.words))))
+            found.append((path.name, record))
+    return found, nameless
+
+
 def load_actuator(actuator_id: str) -> dict | None:
-    for path in sorted((ROOT / "data" / "actuators").glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("actuator_id") == actuator_id:
-            return doc
-    return None
+    found, nameless = records("actuators", "actuator", "actuator_id", actuator_id)
+    if nameless and not found:
+        name, why = nameless[0]
+        raise Incomplete(f"actuator record {name}",
+                         f"{why}. It may be the one of actuator '{actuator_id}', which no other "
+                         f"file describes (ADR-0034)")
+    return found[0][1] if found else None
+
+
+def harnesses(robot_id: str) -> list[tuple]:
+    """(file, record) for every harness record of this robot. It can have several, so a file
+    that does not say whose it is may be one more."""
+    found, nameless = records("harnesses", "harness", "robot_id", robot_id)
+    if nameless:
+        name, why = nameless[0]
+        raise Incomplete(f"harness record {name}",
+                         f"{why}. Whose cables it describes is unknown, and they may be this "
+                         f"robot's (ADR-0034)")
+    return found
 
 
 def joint_index(robot: dict) -> dict:
@@ -178,13 +220,9 @@ def resolve_pose(robot: dict, pose: dict) -> dict:
 def routing(robot_id: str) -> list[dict] | None:
     """The cable runs in every harness record of this robot, each with the source that
     answers for it. None: it has no record."""
-    found = None
-    for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("robot_id") == robot_id:
-            found = (found or []) + [validate.sourced(run, doc)
-                                     for run in doc.get("routing") or []]
-    return found
+    found = harnesses(robot_id)
+    return [validate.sourced(run, record) for _, record in found
+            for run in record.get("routing") or []] if found else None
 
 
 def cables(robot_id: str) -> list[tuple]:
@@ -278,6 +316,25 @@ def joint_transform(joint: dict, value: float):
     return mul(origin, axis_rotation(vec, value))
 
 
+def refuse_faulty_record(robot: dict) -> None:
+    """ADR-0034. No answer over a record that is not what its schema says, over a number that has
+    no source, or over a name that two parts share. A joint without an origin would sit at 0, an
+    offset under another name would count as none, and of two links with one name only one would
+    weigh anything.
+
+    A cable can stop any joint, so the harness records have to be readable too."""
+    fault = validate.first_fault(robot, "robot", READS["robot"])
+    if fault:
+        raise Incomplete(fault.entry or fault.path, fault.words)
+    shared = validate.doubles(robot)
+    if shared:
+        word, name = shared[0]
+        raise Incomplete(f"which {word} '{name}' is meant",
+                         f"more than one {word} has this name, and nothing but its name says "
+                         f"which {word} is meant (ADR-0008)")
+    harnesses(robot.get("robot_id"))
+
+
 def refuse_on_placeholder(robot: dict, *scopes: str) -> None:
     """ADR-0028. The template promised this and nothing delivered it.
 
@@ -295,9 +352,13 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
 
     Each joint places one link. One that leads to a link with a place already closes a
     loop, and leaving that joint out would answer for a robot nobody described. So would
-    leaving out a link that no joint leads to."""
+    leaving out a link that no joint leads to, or placing one that the record does not have."""
     refuse_on_placeholder(robot, "joints", "mimic")
     pose = resolve_pose(robot, pose)
+    links = {link["link_id"] for link in robot.get("links", [])}
+    if robot["base_link"] not in links:
+        raise Incomplete(f"link '{robot['base_link']}'", "base_link names it, and the record "
+                         "has no link of that name (ADR-0008)")
     frames, waiting = {robot["base_link"]: IDENTITY}, robot.get("joints", [])
     while ready := [j for j in waiting if j.get("parent") in frames]:
         waiting = [j for j in waiting if j.get("parent") not in frames]
@@ -307,6 +368,9 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
                 raise Incomplete(f"joint '{jid}'", f"leads to link '{child}', which already "
                                  f"has its place, so the joints form a loop, not a tree "
                                  f"(ADR-0008)")
+            if child not in links:
+                raise Incomplete(f"link '{child}'", f"joint '{jid}' leads to it, and the "
+                                 f"record has no link of that name (ADR-0008)")
             frames[child] = mul(frames[joint["parent"]],
                                 joint_transform(joint, pose.get(jid, 0.0)))
     named = [link["link_id"] for link in robot.get("links", [])]
@@ -322,25 +386,11 @@ def forward_kinematics(robot: dict, pose: dict) -> dict:
 
 def tool_matrix(robot: dict, frames: dict):
     """The flange pose with the tool offset applied — the frame ADR-0003 insists on —
-    and the link that carries it: the one the record names, or else the only end.
-
-    Two arms or two fingers are two ends, and the order in which a record lists its
-    joints does not choose between them (ADR-0029)."""
-    tool = robot.get("tool") or {}
-    carrier = tool.get("attached_to")
-    if not carrier:
-        ends = validate.ends(robot, frames)
-        if len(ends) > 1:
-            raise Incomplete(
-                "tool.attached_to",
-                f"this robot has {len(ends)} ends ({', '.join(ends)}) and its record does "
-                f"not say which one carries the tool. Name that link: one of these, or one "
-                f"further in, such as the palm between two fingers. An end without a tool "
-                f"is named the same way, with an empty offset (ADR-0029)")
-        carrier = ends[0]
-    if carrier not in frames:
-        raise Incomplete("tool", f"attached_to '{carrier}' has no computed frame")
-    return mul(frames[carrier], origin_matrix(tool.get("offset"))), carrier
+    and the link that carries it (`validate.tool_carrier`)."""
+    carrier, lacking = validate.tool_carrier(robot, frames)
+    if lacking:
+        raise Incomplete(*lacking)
+    return mul(frames[carrier], origin_matrix((robot.get("tool") or {}).get("offset"))), carrier
 
 
 def tool_offset_description(robot: dict) -> str:
@@ -357,6 +407,7 @@ def tool_offset_description(robot: dict) -> str:
 def fk_verdict(robot: dict, pose: dict) -> dict:
     """Where every link and the tool sit, or what is missing to say so."""
     try:
+        refuse_faulty_record(robot)
         refuse_on_placeholder(robot, "joints", "mimic", "tool")
         frames = forward_kinematics(robot, pose)
         tool_mat, _ = tool_matrix(robot, frames)
@@ -454,17 +505,18 @@ def sample_workspace(robot: dict, samples: int, seed: int) -> list[tuple]:
 def harness_status(robot: dict) -> str:
     """ADR-0012: an unchecked cable run makes reach over-claim, and must say so."""
     robot_id, joints = robot.get("robot_id"), joint_index(robot)
+    never = validate.still(robot.get("joints", []))         # a cable stops nothing there
     runs = routing(robot_id)
     if runs is None:
         return "no harness record: cable routing unknown, so travel may be narrower"
     if not any(run.get("crosses") or run.get("travel_limit") for run in runs):
         return "harness declares no runs crossing joints"
     unsaid = [f"'{run}' across joint '{jid}'" for run, jid, limit in cables(robot_id)
-              if None in bounds(limit, joints.get(jid, {}).get("type"))]
+              if jid not in never and None in bounds(limit, joints.get(jid, {}).get("type"))]
     if unsaid:
         return (f"cable run {', '.join(unsaid)}: nobody has said how far the cable lets "
                 f"the joint go, so this over-claims")
-    return "harness checked: every run crossing a joint declares its travel"
+    return "harness checked: every run crossing a joint that moves declares its travel"
 
 
 def narrowed(robot: dict) -> list[str]:
@@ -482,15 +534,16 @@ def narrowed(robot: dict) -> list[str]:
 def reach_verdict(robot: dict, target, tolerance_mm: float,
                   samples: int, seed: int) -> dict:
     """Every assumption that makes this true is in the returned value."""
-    base = {
-        "robot_id": robot.get("robot_id"),
-        "relative_to": robot["base_link"],
-        "frame_note": ("all coordinates are relative to base_link; this is never a "
-                       "world claim, because this repo has no source for where the "
-                       "base is (ADR-0009)"),
-        "tool_offset": tool_offset_description(robot),
-    }
+    base = {"robot_id": robot.get("robot_id")}
     try:
+        refuse_faulty_record(robot)
+        base.update({
+            "relative_to": robot["base_link"],
+            "frame_note": ("all coordinates are relative to base_link; this is never a "
+                           "world claim, because this repo has no source for where the "
+                           "base is (ADR-0009)"),
+            "tool_offset": tool_offset_description(robot),
+        })
         refuse_on_placeholder(robot, "joints", "mimic", "tool")
         points = sample_workspace(robot, samples, seed)
     except Incomplete as exc:
@@ -544,14 +597,11 @@ def supply_volts(robot_id: str) -> float | None:
     choice ADR-0014 removes. One voltage has to serve every joint. Which record drives
     which joint is not looked at."""
     said = {}
-    for path in sorted((ROOT / "data" / "harnesses").glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("robot_id") != robot_id:
-            continue
-        power = validate.sourced(doc.get("power") or {}, doc)
+    for name, record in harnesses(robot_id):
+        power = validate.sourced(record.get("power") or {}, record)
         volts = power.get("supply_volts")
-        if volts is not None or doc.get("channels"):
-            said[path.name] = None if validate.cites_placeholder(power["source"]) else volts
+        if volts is not None or record.get("channels"):
+            said[name] = None if validate.cites_placeholder(power["source"]) else volts
     given = list(said.values())
     if any(volts != given[0] for volts in given):
         each = ", ".join(f"{name} gives {'none with a source' if volts is None else f'{volts} V'}"
@@ -675,6 +725,11 @@ def gravity_work(robot: dict, frames: dict, joint: dict, masses: list, gravity) 
 
 def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
     """Static gravity load per joint. An upper bound, and it says so (ADR-0004)."""
+    try:
+        refuse_faulty_record(robot)
+    except Incomplete as exc:
+        return {"robot_id": robot.get("robot_id"), "verdict": "incomplete",
+                "missing": exc.missing, "detail": exc.detail}
     conflict = None
     try:
         volts = supply_volts(robot.get("robot_id"))
@@ -754,16 +809,6 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
                     "offset is where it works, and its weight sits somewhere else, mostly "
                     "nearer (ADR-0031)."))
 
-    # A mimic knows the joint it follows by name only. One that two joints share does not say
-    # which motor carries which.
-    names = [joint["joint_id"] for joint in robot.get("joints", [])]
-    shared = sorted(name for name in set(names) if names.count(name) > 1)
-    if shared and any(joint.get("mimic") for joint in robot.get("joints", [])):
-        return dict(base, verdict="incomplete", missing=f"which joint '{shared[0]}' is meant",
-                    detail=("more than one joint has this name, and a joint that follows "
-                            "another knows it by its name only. So the record does not say "
-                            "which motor carries which joint (ADR-0031)."))
-
     # One motor moves a joint and every joint that follows it, so it carries all of them. A
     # follower's share counts by how far it moves while the motor's own joint moves (ADR-0031).
     joints = joint_index(robot)
@@ -816,11 +861,10 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
             if lead.get("type") == "prismatic":
                 not_judged.append(joint)
             continue
-        if joint.get("actuator_id"):
-            actuator = load_actuator(joint["actuator_id"]) or {}
-            bases.append((actuator.get("gearbox") or {}).get("basis")
-                         or actuator.get("basis"))
         try:
+            if joint.get("actuator_id"):
+                actuator = load_actuator(joint["actuator_id"]) or {}
+                bases.append((actuator.get("gearbox") or {}).get("basis"))
             capacity = joint_capacity_nm(joint, volts, conflict)
         except Incomplete as exc:
             return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
@@ -944,17 +988,17 @@ def check_pose(robot: dict, pose: dict) -> None:
         if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
             raise ValueError(f"must map joint_id to a finite number, "
                              f"got {json.dumps(value)} for '{joint_id}'")
-    known = joint_index(robot)
-    unknown = ", ".join(f"joint '{jid}'" for jid in pose if jid not in known)
-    if unknown:
-        raise ValueError(f"names {unknown}, which robot '{robot.get('robot_id')}' "
-                         f"does not have")
-
     try:
+        refuse_faulty_record(robot)
+        known = joint_index(robot)
+        unknown = ", ".join(f"joint '{jid}'" for jid in pose if jid not in known)
+        if unknown:
+            raise ValueError(f"names {unknown}, which robot '{robot.get('robot_id')}' "
+                             f"does not have")
         refuse_on_placeholder(robot, "mimic")
         follows, span = followers(robot), travel(robot)
     except Incomplete:
-        return  # nothing says where a follower stands: the answer itself says which one
+        return  # nobody can say where the joints stand: the answer itself says why
     wrong, stands = [], resolve_pose(robot, pose)
     for jid, joint in known.items():
         unit = "mm" if joint.get("type") == "prismatic" else "rad"

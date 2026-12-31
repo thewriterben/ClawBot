@@ -1,10 +1,12 @@
 ---
 title: URDF — the XSD and the parser that enforces it
 type: source-summary
-updated: 2026-12-30
+updated: 2026-12-31
 sources:
   - https://raw.githubusercontent.com/ros/urdfdom/master/xsd/urdf.xsd (retrieved 2026-08-22)
   - https://raw.githubusercontent.com/ros/urdfdom/master/urdf_parser/src/joint.cpp (retrieved 2026-08-22)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/xsd/urdf.xsd (retrieved 2026-12-30)
+  - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/link.cpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros/urdfdom/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/model.cpp (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros/urdfdom_headers/d80638ab03ab409eca4873c3e34dd36aa8392125/include/urdf_model/link.hpp (retrieved 2026-12-30)
@@ -62,8 +64,12 @@ under lax processing.
 - A joint that names an unknown link is an error, and so are no root link, or two. **A link with
   two parents is not**, and neither is a ring of joints beside the tree: the check only looks for
   links that are no joint's child.
+- A `limit` that does not parse is an error **on a joint of any type**. So `effort` without
+  `velocity` stops a `continuous` joint too, although that type needs no `limit`.
+- What `urdfdom` writes itself has `lower` and `upper` in every `limit`, also where the file it
+  read had none.
 
-The last two were read in the source on 2026-12-30 at the commits named above. Nothing was run.
+The last four were read in the source on 2026-12-30 at the commits named above. Nothing was run.
 
 **Conflict:** the XSD says `limit` is optional; `joint.cpp` refuses to parse a revolute
 joint without one. Both are the same project. Anything reasoning about URDF from the schema
@@ -79,3 +85,7 @@ refuse — sitting in the interchange format ClawBot has chosen to speak.
 A joint with `<limit effort="10" velocity="1"/>` and no bounds parses cleanly and describes
 a joint **locked at zero**. Nothing in the file distinguishes that from a joint whose
 travel nobody recorded.
+
+There is a third, in the XSD alone: `effort` and `velocity` default to `0` there. The parser
+refuses a `limit` without them, so a file has to have a number, and a `0` may be there only for
+that reason.

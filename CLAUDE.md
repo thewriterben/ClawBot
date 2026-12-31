@@ -46,6 +46,10 @@ These are decided. If a change would introduce one, it needs a superseding ADR, 
 | Judging a joint that follows another as if it had a motor of its own | One motor carries every joint it moves, each load times its multiplier, and the sum can come out larger or smaller | ADR-0031 |
 | A joint's number in a field of the other kind of joint | What turns is measured in radians and N·m, what slides in millimetres and newtons; stops at 90 mm on a hinge were read as 90 rad | ADR-0032 |
 | Writing a weight into a URDF file without its inertia | ROS reads the missing inertia as zero, and PyBullet refuses the file; the weight is left out, and each link concerned says so in the file | ADR-0033 |
+| An answer over a record that is not what its schema says | `fk` gave coordinates over a joint that leads to a link nobody declared; the answer is incomplete now, and names the fault | ADR-0034 |
+| A schema keyword that `validate.py` skips | A rule that nobody checks reads like one that holds; the evaluator stops at a keyword it does not know | ADR-0034 |
+| A URDF file that is silent about the tool | It ends where the arm ends, and a reader takes that for the tool; the tool is a link of its own, at its offset | ADR-0035 |
+| Taking a 0 for `effort` or `velocity` in a URDF file for a number | The format's own schema puts a 0 where nobody gave one; the import stores unknown and says so | ADR-0035 |
 | Computing over a `TODO(source)` placeholder | A placeholder is not an assumption a caveat can carry: there are no conditions under which it is right | ADR-0028 |
 | Turning a gearbox ceiling into a capacity | 'Do not exceed X' and 'can sustain X' are different claims, and at 9.7:1 the ceiling sits above the motor's own stall torque | ADR-0027 |
 | Storing a range whose ends the vendor never explained | `torqueRange` asserts unit-to-unit variation; a source that says nothing has not claimed that, and absent means UNKNOWN | ADR-0026 |
@@ -83,10 +87,10 @@ Say so, and say which input is missing. "Incomplete: joint `shoulder_pitch` has 
 
 ## Status
 
-Pre-alpha. Four schemas (`robot`, `actuator`, `assembly`, `harness`), thirty-three ADRs, seven stdlib
+Pre-alpha. Four schemas (`robot`, `actuator`, `assembly`, `harness`), thirty-five ADRs, seven stdlib
 scripts (`validate`, `kinematics`, `affordance`, `manifest`, `urdf`, `emit_rust`,
 `check_claims`), an MCP
-surface and a zero-dependency Rust binding. 438 Python tests, 38 Rust tests, all run by CI. `data/` holds three
+surface and a zero-dependency Rust binding. 528 Python tests, 38 Rust tests, all run by CI. `data/` holds three
 actuator records and one robot record — a two-DOF pan-tilt, written BEFORE the build so
 `validate.py` is the checklist rather than the audit. Its structure and actuator wiring are real;
 every dimension is a `TODO(source)` placeholder and both joints have `limits: null`, so `reach`,

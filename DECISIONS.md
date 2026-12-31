@@ -1279,7 +1279,7 @@ fabrication-bound document for an undeclared record, and it still never infers a
 ## ADR-0023 — Torque carries the index its datasheet indexes it by, and for a stepper that is current
 
 **Date:** 2026-08-23
-**Status:** accepted
+**Status:** accepted (since ADR-0034 `validate.py` evaluates the schemas itself, which this one says it does not; what this one decides stands)
 
 **Context.** The `type` enum has accepted `stepper` and `bldc` since the schema was written. No field could express one.
 
@@ -1600,7 +1600,7 @@ No derivation reads an actuator's `travel` yet, because of the first and the las
 ## ADR-0031 - A weight counts where it sits, and a motor carries every joint it moves
 
 **Date:** 2026-12-30
-**Status:** accepted (completes ADR-0004, which says that a load depends on the pose, and ADR-0008, which couples two joints and does not say whose motor carries them; ADR-0033 replaces what it decides for a weight in an export)
+**Status:** accepted (completes ADR-0004, which says that a load depends on the pose, and ADR-0008, which couples two joints and does not say whose motor carries them; ADR-0033 replaces what it decides for a weight in an export, and ADR-0034 refuses every answer over two joints or two links of one name)
 
 **Context.** `hold` rested on two assumptions that nobody had made on purpose. The numbers below come from trial robots that describe no hardware.
 
@@ -1656,7 +1656,7 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 ## ADR-0032 - A joint's numbers are in the unit of how it moves
 
 **Date:** 2026-12-30
-**Status:** accepted (completes ADR-0005, which puts the unit in the name of a field, and ADR-0025, which keeps a force out of a torque field)
+**Status:** accepted (completes ADR-0005, which puts the unit in the name of a field, and ADR-0025, which keeps a force out of a torque field; since ADR-0034 the scripts no longer answer over a part that `validate.py` refuses)
 
 **Context.** The limits of a joint have some fields for a joint that turns and some for one that slides, and nothing said which joint may use which. The examples come from trial robots that describe no hardware.
 
@@ -1700,7 +1700,7 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 ## ADR-0033 - A URDF file gets no weight without its inertia
 
 **Date:** 2026-12-30
-**Status:** accepted (replaces what ADR-0031 decides for a weight in an export; its rule for the import stands)
+**Status:** accepted (replaces what ADR-0031 decides for a weight in an export; its rule for the import stands. ADR-0035 replaces what this one says about the tool)
 
 **Context.** An export wrote the weight of a link and the place where it sits. It wrote no `<inertia>`, because a record has none (ADR-0004). ADR-0031 left open what a reader makes of that. Two readers, read on 2026-12-30 and not run:
 
@@ -1725,3 +1725,81 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 - The tool. The file has none, and says so only where the tool has a weight. A placeholder in the source of a tool still stops an export, although nothing of the tool is written.
 
 **Consequences.** A weight does not survive a round trip. A record that was exported and imported again has none, and `hold` answers `incomplete` for it. The robot record in `data/` has no weight. Its export is still refused, and the refusal names the joints only, no longer the links.
+
+---
+
+## ADR-0034 - No answer over a record that is not what its schema says
+
+**Date:** 2026-12-31
+**Status:** accepted (completes ADR-0028, which stops an answer over a placeholder; widens what ADR-0031 says about two joints of one name)
+
+**Context.** `validate.py` did not read the schemas. It had a list of checks of its own, and what the list lacked nobody checked: a field name that no schema knows, limits on a joint that never moves, a `NaN` in an origin. The scripts that answer asked it only about single things, such as a placeholder or the unit of a joint (ADR-0028, ADR-0032). So `fk` gave a place over a joint that leads to a link nobody declared, and `reach` could call a target reachable over it. A harness file that held a list ended `fk`, `reach` and `hold` in a traceback.
+
+**Decision, for `validate.py`.** It holds every record against its schema before it asks anything else.
+
+- The evaluator is our own, because `scripts/` has the standard library only. It knows the keywords that our schemas use. Any other keyword is an error and not a pass, so no schema can ask for something that nobody checks. `tests/test_against_the_schemas.py` compares its verdicts with those of `jsonschema`.
+- A record without the shape its schema asks for (a field is missing, unknown or of the wrong type) ends its own check there, and a warning says so. What its values mean cannot be asked before that. The other records are checked all the same.
+- What a schema cannot say comes after that: whether the parts fit together, and what the values mean.
+
+**Decision, for an answer.** `fk`, `reach`, `hold`, `affordance` and the URDF export ask `validate.py` about the parts of a record that they read. If one of them is not what its schema says, the answer is `incomplete` and names the fault, and the export writes no file. The same goes for:
+
+- A field that the schema does not know, in one of these parts or at the top of the record. It can be a number that somebody gave and that no answer sees.
+- A number without a source, or with a source that names nothing.
+- Two links or two joints of one name. A joint names its links, and a pose its joints, by name only (ADR-0008).
+- A file about cables or motors, for an answer that reads it. If a file about cables does not say which robot it belongs to, no robot gets an answer, because the cables may be that robot's. A file that does not say which motor it describes stops an answer only where no other file describes the motor that is asked for.
+
+A fault in a part that the answer does not read does not stop it.
+
+**A missing source stops more than a placeholder does, on purpose.** `TODO(source)` is a legitimate state of a record in progress: somebody wrote down that the source is missing. It stops the answers that use the number (ADR-0028). So a placeholder on the weight of a link stops `hold` and not `fk`. A number with no source at all says nothing about itself, and stops both.
+
+**Rejected: let a number without a source pass.** The code would then allow what this repo refuses first of all. And whoever deletes a `TODO(source)` would turn a refusal into an answer.
+
+**Rejected: run the whole of `validate.py` before each answer.** A fault that no answer reads would stop them all. ADR-0028 refused the same for placeholders.
+
+**Rejected: `jsonschema` in `scripts/`.** They run without an installation, and an evaluator of our own keeps it so. The tests use `jsonschema` to check it.
+
+**What this does not settle.**
+
+- Two steps of an assembly with one `step_id`, and two cable runs with one `run_id`. Nothing reports them.
+- The list of parts. `manifest.py` asks about placeholders, and about nothing else.
+
+**Consequences.** No answer about the robot in `data/` changes. A `mass_g` of `null` is refused now: leave the field out. One stop of a joint without the other gets a warning, because the other one is unknown. A cable across a joint that never moves has no travel to limit, so nobody asks for one, and the answers no longer carry a caveat about it. Four of our own test records had a field that the schema refuses, and nobody had noticed.
+
+---
+
+## ADR-0035 - The tool is a link of its own in a URDF file, and a 0 there can mean that nobody said
+
+**Date:** 2026-12-31
+**Status:** accepted (completes ADR-0007; replaces what ADR-0033 says about the tool)
+
+**Context.** URDF has no word for a tool. An export left it out, and said so only where the tool had a weight. So the file ended where the arm ends, not where the tool does, and nothing in it said that. An export also dropped the torque and the speed of a joint that turns without stops, without a word. In the other direction, an import took `effort="0" velocity="0"` for numbers that somebody gave, and kept the stops of a joint that has none.
+
+**Decision, for the tool.** An export writes the tool as a link of its own. A fixed joint named `tool_mount` holds it to the link that carries it, at the offset of the record. The link has the `tool_id` as its name, or `tool` where the record gives none. ROS-Industrial does the same for the arms of Universal Robots, with an empty link `tool0` on a fixed joint ([source](https://github.com/ros-industrial/universal_robot/blob/f2f8613b357ef5a704b9befbbcb967fd024e9bd4/ur_description/urdf/inc/ur_macro.xacro#L385-L392)).
+
+- An end without a tool, which a record names with an empty offset (ADR-0029), becomes such a link too. It sits at the origin of the link that is the end.
+- The link has no weight (ADR-0033). Where the record gives one for the tool, the file says so, and says from which link its place is measured.
+- Refused: a tool with the name of a link, because the file would have two links of one name. Refused as well: a robot with several ends whose record does not say which one carries the tool (ADR-0029). Before, that one was written, without its tool.
+- No joint of a record can be called `tool_mount`, because an id has no underscore.
+- A placeholder in the source of a tool stops an export, as it did before. Then nothing of the tool was written, so it had no reason to. Now its offset is in the file (ADR-0028).
+
+**Decision, for a joint that turns without stops.** It gets a `<limit>` where the record has both its torque and its speed. Where the record has only one of them, the file goes without, and says so: in the file, on the error stream, and in `limits_left_out` of the MCP server. urdfdom does not read a `<limit>` with only one of the two ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp#L133-L163)), and then refuses the joint, whatever its type ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp#L447-L458)). It asks for a `<limit>` on a joint of type `revolute` or `prismatic` only ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp#L459-L468)).
+
+**Decision, for an import.** Each of these comes with a note.
+
+- An effort or a velocity of 0 is unknown, and so is one below 0 or one that is not finite. The schema of the format gives both the default 0 ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/xsd/urdf.xsd#L201-L206)), so a 0 cannot be told from a gap.
+- The stops of a `continuous` joint are not taken over. A joint that has stops is a `revolute` one.
+- `lower` and `upper` that are both 0 come in as they stand: a joint that cannot move. The note says that urdfdom's own export writes the same where nobody gave stops ([source](https://github.com/ros/urdfdom/blob/bfcf29f39cc3e0fa13e5572f36b4b8c42d4f5ce1/urdf_parser/src/joint.cpp#L538-L547)).
+- One stop without the other comes in alone, and the other one is unknown (ADR-0007).
+
+The sources were read on 2026-12-30, the one of ROS-Industrial on 2026-12-31. None of them was run.
+
+**Rejected: leave the tool out, and say so in the file.** A program that reads the file does not see its comments. It would still take the last link for the end of the arm.
+
+**Rejected: write a 0 for the one of torque and speed that nobody gave.** The file would hold a number that nobody established (ADR-0007).
+
+**What this does not settle.**
+
+- An import does not know the tool again. A record that was exported and imported has one link and one joint more, and no tool. The note about the missing tool says that a link may stand for it already, because a second offset would count it twice.
+- What ADR-0033 says about a link without a weight holds for the tool's link as well: PyBullet counts it as 1 kg.
+
+**Consequences.** The robot in `data/` has no tool, and its export is still refused for its joints. An import turns `tool_mount` into `tool-mount`, with a note, as it does with every name that an id cannot be.

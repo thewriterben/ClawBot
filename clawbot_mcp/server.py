@@ -313,23 +313,30 @@ def export_urdf(robot_id: str) -> dict:
     limit, and `urdfdom` refuses a revolute joint without one. So a record honest
     about what nobody sourced has no valid URDF, and this returns the offending
     joints rather than emitting a zero (ADR-0007). Links and joints that are no
-    tree are refused too (ADR-0008). Provenance never survives the
+    tree are refused too (ADR-0008), and so is a record that is not what its schema
+    says (ADR-0034). Provenance never survives the
     conversion — the format has nowhere to record where a limit came from.
 
     A weight is left out, because URDF wants an inertia beside it and a record has
-    none. `weights_left_out` names the links concerned, and the tool, which the file
-    does not have. A simulator may put in numbers of its own for them, or leave out
-    the link, so weight and inertia have to be added before a simulation (ADR-0033)."""
+    none. `weights_left_out` names the parts concerned. A simulator may put in numbers
+    of its own for them, or leave out the link, so weight and inertia have to be added
+    before a simulation (ADR-0033).
+
+    The tool becomes a link of its own, because URDF has no word for one: its name is
+    the `tool_id`, or `tool`, and it is fixed at the tool's offset to the link that
+    carries it. Refused where a link has that name already, or where the robot has
+    several ends and its record does not say which one carries the tool (ADR-0035).
+
+    A joint that turns without stops needs no `<limit>` and gets one where the record has
+    both its torque and its speed. One of the two alone the format does not take:
+    `limits_left_out` names it (ADR-0035)."""
     robot = _robot(robot_id)
     xml, refusals = urdf_lib.export_urdf(robot)
     if refusals:
-        return {"verdict": "refused", "refusals": refusals,
-                "detail": ("each refusal names what the record lacks, or what is wrong in it. "
-                           "That is no bug: URDF cannot say 'unknown' for a limit "
-                           "(ADR-0007). Fill in the sources, or keep the record and "
-                           "lose the export.")}
+        return {"verdict": "refused", "refusals": refusals, "detail": urdf_lib.REFUSED}
     return {"verdict": "exported", "urdf": xml,
             "weights_left_out": urdf_lib.weights_left_out(robot),
+            "limits_left_out": urdf_lib.limits_left_out(robot),
             "lost": "provenance: URDF cannot record where a joint limit came from"}
 
 
