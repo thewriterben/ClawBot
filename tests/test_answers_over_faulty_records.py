@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import kinematics as kin  # noqa: E402
-from test_command_line import ASKED, arm, ask, given_twice  # noqa: E402
+from test_command_line import ASKED, arm, ask, given_twice, past_its_stop  # noqa: E402
 from test_kinematics import SRC, close, planar_arm, single_joint  # noqa: E402
 from test_what_an_answer_uses import asked, hold  # noqa: E402
 
@@ -345,11 +345,72 @@ def test_nor_where_a_cable_stops_such_a_joint(put):
 
 
 def test_every_command_names_such_a_joint():
-    robot = arm("l2")
-    robot["links"].append({**robot["links"][1], "link_id": "l2"})
-    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "parent": "l1", "child": "l2",
-                            "mimic": {"joint": "j1", "multiplier": 0, "offset": 2}})
     for command in ASKED:
-        answer = ask(robot, *command)
+        answer = ask(past_its_stop(), *command)
         assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
         assert "'j2'" in answer.stdout and "stands at 2 rad whatever is set" in answer.stdout
+
+
+def test_such_a_joint_is_named_where_no_question_is_asked(put):
+    """The record itself and the list of its parts come with this, and are right all the same. What
+    is wrong with the joints themselves is for the check to say (ADR-0040)."""
+    words = ("joint 'j2' follows joint 'j1' and never moves: it stands at {} rad whatever is set, "
+             "and {} stops it at {} rad (ADR-0039)")
+    assert kin.contradictions(whole()) == kin.contradictions(at_rest(0.5)) == []
+    robot = at_rest(0.75)
+    assert kin.contradictions(robot) == [words.format(0.75, "its own limit", 0.5)]
+    del robot["tool"]       # says nothing about the joints
+    assert kin.contradictions(robot) == [words.format(0.75, "its own limit", 0.5)]
+    del robot["joints"][0]["origin"]
+    assert kin.contradictions(robot) == []
+    twice = at_rest(0.75)
+    twice["joints"].append(twice["joints"][1])
+    assert kin.contradictions(twice) == []
+    put("harnesses/loom.json", {"robot_id": "planar", "source": SRC, "routing": [
+        {"run_id": "wrist", "crosses": ["j2"], "travel_limit": [
+            {"joint_id": "j2", "lower_rad": -0.25, "upper_rad": 0.25,
+             "how_determined": "measured"}]}]})
+    assert kin.contradictions(at_rest(0.4)) == [words.format(0.4, "cable run 'wrist'", 0.25)]
+    put("harnesses/loom.json", "{ not json")
+    [said] = kin.contradictions(at_rest(0.4))
+    assert said.startswith("whether a cable leaves every joint its place is unknown: ")
+    assert "loom.json" in said
+
+
+# ------------------------------------------------------- followers of followers
+
+def in_a_row(first, second) -> dict:
+    """The arm with a third joint, which follows the second as that one follows the first."""
+    robot = whole()
+    links, joints = robot["links"], robot["joints"]
+    links.append({**links[2], "link_id": "l3"})
+    joints.append({**joints[1], "joint_id": "j3", "parent": "l2", "child": "l3",
+                   "mimic": {"joint": "j2", **second}})
+    joints[1]["mimic"] = {"joint": "j1", **first}
+    robot["tool"]["attached_to"] = "l3"
+    return robot
+
+
+def test_a_row_of_followers_is_held_to_what_can_be_worked_out(put):
+    """Each of these numbers can stand alone. Together they came to one that no float holds, and
+    every question ended in an error of the program (ADR-0040)."""
+    for first, second, factor, offset in (
+            ({"multiplier": 1e50}, {"multiplier": -1e50}, "-1e+100", "0"),
+            ({"multiplier": 1e-50}, {"multiplier": 1e-50}, "1e-100", "0"),
+            ({"multiplier": 10}, {"multiplier": 1e75}, "1e+76", "0"),
+            ({"multiplier": 0.1}, {"multiplier": 1e-75}, "1e-76", "0"),
+            ({"offset": 1e50}, {"multiplier": 1e50}, "1e+50", "1e+100"),
+            ({"offset": -1e50}, {"multiplier": 1e50}, "1e+50", "-1e+100"),
+            # Both of these stand still, past their own stops. Only what comes first is said.
+            ({"multiplier": 0, "offset": 1e50}, {"multiplier": 1e50}, "0", "1e+100")):
+        robot = in_a_row(first, second)
+        words = (f"follows joint 'j1' with the factor {factor} and the offset {offset}, every "
+                 "joint between them counted")
+        no_answer(robot, "joint 'j3'", words)
+        [said] = kin.contradictions(robot)
+        assert said.startswith(f"joint 'j3' {words}")
+        assert kin.validate.mimic_faults(robot) == [("j3", said.removeprefix("joint 'j3' "))]
+    for first, second in ((1, 1e75), (-1, 1e75), (1, 1e-75), (1e50, 0), (0, 1e-50)):
+        robot = in_a_row({"multiplier": first}, {"multiplier": second})
+        assert kin.contradictions(robot) == [], (first, second)
+        kin.refuse_faulty_record(robot)

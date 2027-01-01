@@ -431,6 +431,172 @@ fn an_unchecked_cable_run_is_none_not_false() {
     assert_eq!(answer, "nobody checked");
 }
 
+/// Trial limits of a cable. They describe no hardware.
+const BOTH: HarnessTravelLimit = HarnessTravelLimit {
+    joint_id: "elbow",
+    lower: Some(Radians(-0.2)),
+    upper: Some(Radians(0.2)),
+    lower_mm: None,
+    upper_mm: None,
+    how_determined: "a trial",
+};
+const ONE_END: HarnessTravelLimit = HarnessTravelLimit { upper: None, ..BOTH };
+const NO_END: HarnessTravelLimit = HarnessTravelLimit { lower: None, ..ONE_END };
+const SLIDING: HarnessTravelLimit = HarnessTravelLimit {
+    lower_mm: Some(Millimetres(-3.0)),
+    upper_mm: Some(Millimetres(3.0)),
+    ..NO_END
+};
+
+const fn joint(id: &'static str, kind: JointType, mimic: Option<Mimic>) -> Joint {
+    Joint {
+        id,
+        kind,
+        parent: "base",
+        child: "arm",
+        origin: None,
+        axis: None,
+        limits: None,
+        mimic,
+        actuator_id: None,
+        gear_ratio: None,
+    }
+}
+
+const fn follows(joint: &'static str, multiplier: Option<f64>) -> Option<Mimic> {
+    Some(Mimic { joint, multiplier, offset: Some(0.0) })
+}
+
+/// One joint for each way to move, or not to. It describes no hardware either.
+static TRIAL: Robot = Robot {
+    id: "trial",
+    kind: "arm",
+    make: None,
+    model: None,
+    base_link: "base",
+    links: &[],
+    joints: &[
+        joint("elbow", JointType::Revolute, None),
+        joint("wrist", JointType::Revolute, follows("elbow", Some(2.0))),
+        joint("slide", JointType::Prismatic, None),
+        joint("plate", JointType::Fixed, None),
+        joint("held", JointType::Revolute, follows("elbow", Some(0.0))),
+        joint("after-held", JointType::Revolute, follows("held", Some(3.0))),
+        joint("after-plate", JointType::Revolute, follows("plate", Some(3.0))),
+        joint("by-nobody-knows-how-much", JointType::Revolute, follows("plate", None)),
+        joint("after-nothing", JointType::Revolute, follows("no-such-joint", Some(1.0))),
+        joint("round", JointType::Revolute, follows("about", Some(1.0))),
+        joint("about", JointType::Revolute, follows("round", Some(1.0))),
+    ],
+};
+
+/// The joints that such a cable may stop without anybody having said where.
+fn unchecked(
+    permits_full_travel: Option<bool>,
+    travel_limit: &'static [HarnessTravelLimit],
+    crosses: &'static [&'static str],
+    robot: Option<&Robot>,
+) -> Vec<&'static str> {
+    let run = CableRun { id: "loom", crosses, permits_full_travel, travel_limit };
+    let joints = run.unchecked_joints(robot).collect();
+    joints
+}
+
+/// A limit for one joint says nothing about the others, and `Some(false)` is no limit.
+/// Such a cable was listed as checked (ADR-0040).
+#[test]
+fn a_cable_is_unchecked_joint_by_joint() {
+    const ACROSS: &[&str] = &["elbow", "wrist"];
+    for robot in [None, Some(&TRIAL)] {
+        for full in [None, Some(false)] {
+            assert_eq!(unchecked(full, &[], ACROSS, robot), ["elbow", "wrist"]);
+            assert_eq!(unchecked(full, &[BOTH], ACROSS, robot), ["wrist"]);
+            assert_eq!(unchecked(full, &[ONE_END], ACROSS, robot), ["elbow", "wrist"]);
+            assert_eq!(unchecked(full, &[NO_END], ACROSS, robot), ["elbow", "wrist"]);
+            assert_eq!(unchecked(full, &[BOTH, NO_END], ACROSS, robot), ["elbow", "wrist"]);
+            assert!(unchecked(full, &[], &[], robot).is_empty());
+        }
+        // All the way, except where a limit for the joint says that it is not.
+        assert!(unchecked(Some(true), &[], ACROSS, robot).is_empty());
+        assert!(unchecked(Some(true), &[BOTH], ACROSS, robot).is_empty());
+        assert_eq!(unchecked(Some(true), &[NO_END], ACROSS, robot), ["elbow"]);
+        // A limit names a joint that the run does not say it crosses.
+        assert_eq!(unchecked(Some(true), &[ONE_END], &["wrist"], robot), ["elbow"]);
+        assert!(unchecked(Some(true), &[BOTH], &["wrist"], robot).is_empty());
+    }
+}
+
+/// An end in the unit of the other kind of joint says nothing about this one (ADR-0032).
+#[test]
+fn a_cable_limit_counts_in_the_unit_of_its_joint() {
+    const SLIDE: HarnessTravelLimit = HarnessTravelLimit { joint_id: "slide", ..SLIDING };
+    const SLIDE_TURNED: HarnessTravelLimit = HarnessTravelLimit { joint_id: "slide", ..BOTH };
+    const ONE_STOP: HarnessTravelLimit = HarnessTravelLimit { upper_mm: None, ..SLIDE };
+    let robot = Some(&TRIAL);
+    assert!(unchecked(None, &[BOTH], &["elbow"], robot).is_empty());
+    assert!(unchecked(None, &[SLIDE], &["slide"], robot).is_empty());
+    assert_eq!(unchecked(None, &[SLIDING], &["elbow"], robot), ["elbow"]);
+    assert_eq!(unchecked(None, &[SLIDE_TURNED], &["slide"], robot), ["slide"]);
+    assert_eq!(unchecked(None, &[ONE_STOP], &["slide"], robot), ["slide"]);
+    // Without the robot nobody can tell which of the two it is.
+    assert!(unchecked(None, &[SLIDING], &["elbow"], None).is_empty());
+    assert!(unchecked(None, &[SLIDE_TURNED], &["slide"], None).is_empty());
+}
+
+/// No cable can stop a joint that stands still whatever is set (ADR-0029).
+#[test]
+fn a_joint_that_never_moves_has_no_unchecked_cable() {
+    const STILL: &[&str] = &["plate", "held", "after-held", "after-plate"];
+    let still = TRIAL.joints.iter().map(|j| j.id).filter(|id| TRIAL.never_moves(id));
+    assert_eq!(still.collect::<Vec<_>>(), STILL);
+    assert!(!TRIAL.never_moves("no-such-joint"));
+    assert!(unchecked(None, &[], STILL, Some(&TRIAL)).is_empty());
+    assert_eq!(unchecked(None, &[], STILL, None), STILL);
+    assert_eq!(unchecked(None, &[], &["no-such-joint"], Some(&TRIAL)), ["no-such-joint"]);
+}
+
+#[test]
+fn a_harness_names_its_unchecked_runs_and_their_joints() {
+    fn wired(robot_id: &'static str, routing: &'static [CableRun]) -> Harness {
+        let power = Power { supply_volts: None, supply_current_a: None, shared_with_logic: None };
+        Harness { id: "trial", robot_id, controller_part_id: None, channels: &[], routing, power }
+    }
+    const FREE: CableRun = CableRun {
+        id: "free",
+        crosses: &["elbow", "wrist"],
+        permits_full_travel: Some(true),
+        travel_limit: &[],
+    };
+    const HALF: CableRun = CableRun {
+        id: "half",
+        permits_full_travel: None,
+        travel_limit: &[BOTH],
+        ..FREE
+    };
+    const HELD: CableRun = CableRun { id: "held", permits_full_travel: Some(false), ..FREE };
+    let harness = wired("no-such-robot", &[FREE, HALF, HELD]);
+    assert_eq!(harness.unchecked_runs().map(|r| r.id).collect::<Vec<_>>(), ["half", "held"]);
+    assert_eq!(
+        harness.unchecked_joints().map(|(run, id)| (run.id, id)).collect::<Vec<_>>(),
+        [("half", "wrist"), ("held", "elbow"), ("held", "wrist")]
+    );
+    // Where the robot is one of these, the kind of its joint counts: this one turns.
+    let (robot, turns) = ROBOTS
+        .iter()
+        .find_map(|r| Some((r, r.joints.iter().find(|j| j.kind == JointType::Revolute)?)))
+        .expect("no robot with a joint that turns");
+    let limit = HarnessTravelLimit { joint_id: turns.id, ..SLIDING };
+    let run = CableRun {
+        id: "in-millimetres",
+        crosses: Box::leak(Box::new([turns.id])),
+        permits_full_travel: None,
+        travel_limit: Box::leak(Box::new([limit])),
+    };
+    let harness = wired(robot.id, Box::leak(Box::new([run])));
+    assert_eq!(harness.unchecked_runs().count(), 1);
+    assert_eq!(harness.unchecked_joints().map(|(_, id)| id).collect::<Vec<_>>(), [turns.id]);
+}
+
 #[test]
 fn harness_lookups_return_none_rather_than_a_default() {
     for harness in HARNESSES {

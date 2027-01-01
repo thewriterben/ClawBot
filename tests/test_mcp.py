@@ -270,6 +270,7 @@ BAD_POSES = (
     ('{"j": 1' + "0" * 400 + "}", "to a finite number"),       # too large for a float
     ('{"j9": 1.0}', "names joint 'j9', which robot 't' does not have"),
     ('{"j": 3}', "puts joint 'j' at 3 rad, and the limit of joint 'j' stops it at 1 rad"),
+    ('{"j": 1e76}', "must map joint_id to a number between -1e+75 and 1e+75, got 1e+76 for 'j'"),
 )
 BAD_TARGETS = ("left", "100,left,0", "100", "100,100", "100,100,0,999", "inf,0,0", "0,0,nan")
 # Every amount a tool can be asked for, with what else that tool has to be given.
@@ -294,6 +295,10 @@ REFUSED = (
         f"{kind} 'theirs' is for robot 'u', not for 't'") for kind in ("assembly", "harness")]
     + [(tool, {"robot_id": "t", **more, name: -5},
         f"{name} must be a finite number, zero or more, got -5") for tool, more, name in AMOUNTS]
+    + [(tool, {"robot_id": "t", "target_mm": "1e76,0,0"},
+        "target_mm has a number that is too large to work with") for tool in ("reach", "can_it")]
+    + [(tool, {"robot_id": "t", **more, name: 1e76}, f"{name} must be at most 1e+75, got 1e+76")
+       for tool, more, name in AMOUNTS if name != "samples"]      # `samples` is cut instead
 )
 
 
@@ -490,20 +495,39 @@ def test_a_broken_file_reaches_the_caller_with_its_fault():
         assert sent.is_error and text in sent.content[0].text, sent
 
 
-def test_every_tool_that_works_something_out_names_a_joint_past_its_stop():
-    """One that never moves, so that no pose is to blame (ADR-0039)."""
-    from test_command_line import arm
-    robot = arm("l2")
-    robot["links"].append({**robot["links"][1], "link_id": "l2"})
-    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "parent": "l1", "child": "l2",
-                            "mimic": {"joint": "j1", "multiplier": 0, "offset": 2}})
-    server = load()
-    for tool, arguments, _ in WITHOUT_ITS_FILE:
-        if tool in ("describe_robot", "bill_of_parts", "list_actuators"):
-            continue        # what the record holds, and nothing that is worked out from it
+def test_every_tool_that_reads_a_robot_names_a_joint_past_its_stop():
+    """One that never moves, so that no pose is to blame (ADR-0039). The record stays as its file
+    has it, and no record has a field with the name of the warning beside it (ADR-0040)."""
+    from test_command_line import past_its_stop
+    server, robot = load(), past_its_stop()
+    for tool, arguments, directory in WITHOUT_ITS_FILE:
+        if directory != "robots":
+            continue
         with _only_robot(server, json.dumps(robot)):
             said = _ask(server, "call_tool", tool, arguments).content[0].text
         assert "joint 'j2'" in said and "never moves: it stands at 2 rad" in said, tool
+        if tool == "describe_robot":
+            described = json.loads(said)
+            assert len(described.pop("warnings")) == 1 and described == robot, said
+
+
+def test_true_is_no_amount():
+    """Python reads it as 1, so a payload that nobody stated weighed a gram. What a client may
+    send for a number stays as it was (ADR-0040)."""
+    server = load()
+    asked = [*AMOUNTS, ("reach", {}, "seed"), ("can_it", {"target_mm": "0,0,0"}, "seed")]
+    with _only_robot(server, BARE):
+        for tool, more, name in asked:
+            for sent, wrong in ((True, "true"), (False, "false"), ("5", None), (5.0, None)):
+                answer = _ask(server, "call_tool", tool, {"robot_id": "t", **more, name: sent})
+                text = answer.content[0].text
+                assert answer.is_error == (wrong is not None), (tool, name, sent, text)
+                if wrong:
+                    assert name in text and f"must be a number, got {wrong}" in text, text
+    takes = {tool.name: tool.input_schema for tool in _ask(server, "list_tools").tools}
+    for tool, _, name in asked:
+        kind = "integer" if name in ("samples", "seed") else "number"
+        assert takes[tool]["properties"][name]["type"] == kind, (tool, name)
 
 
 def test_a_field_that_a_file_gives_twice_reaches_the_caller():

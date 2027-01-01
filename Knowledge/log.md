@@ -1278,3 +1278,19 @@ The check names it now, and no answer comes from such a record.
 
 **Three smaller things.** An element that a URDF file has twice stops the import. `true` is no
 angle. The report of `validate.py` names the folder of each record.
+
+## [2027-01-01] decision | Numbers too large to work with, and a cable checked joint by joint
+
+Source: the code, and trial files that describe no hardware. -> ADR-0040
+
+**What nobody checked is named joint by joint.** A cable over two joints with a limit for one of
+them counted as checked in the Rust binding and in the report of `validate.py`. `reach` and `hold`
+named the other joint all along. Now all of them name the same joints.
+
+**A number too large to work with is refused.** A position with 301 digits ended `reach` in an error
+of the program. The limit is 1e75, because an answer multiplies up to four such numbers. It says
+nothing about hardware.
+
+**Three smaller things.** `true` is no amount. The size of a made part that names no source is not
+in the Rust binding. The description of a robot and its parts list name a joint that stands past
+its own stop.

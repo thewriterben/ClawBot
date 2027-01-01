@@ -44,6 +44,15 @@ def arm(attached_to="l1") -> dict:
     }
 
 
+def past_its_stop() -> dict:
+    """An arm whose second joint never moves, and stands at 2 rad: further than its limit."""
+    robot = arm("l2")
+    robot["links"].append({**robot["links"][1], "link_id": "l2"})
+    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "parent": "l1", "child": "l2",
+                            "mimic": {"joint": "j1", "multiplier": 0, "offset": 2}})
+    return robot
+
+
 def started(files: dict, script: str, *args: str) -> subprocess.CompletedProcess:
     """Start a copy of the script that finds these files and no others in its `data/`: under each
     path there a record, or the text of a file that is none."""
@@ -116,6 +125,37 @@ def test_an_amount_that_is_not_finite_or_is_below_zero_is_refused():
                 answer = ask(arm(), *command, f"{flag}={amount}")
                 assert refused(answer, f"{flag} must be a finite number, zero or more, "
                                        f"got {amount}"), (command, flag, answer)
+
+
+def test_a_number_too_large_to_work_with_is_refused():
+    """The answer was an error of the program (ADR-0040)."""
+    large = "--target has a number that is too large to work with"
+    pose = "--pose must map joint_id to a number between -1e+75 and 1e+75, got -1e+76 for 'j1'"
+    for command, reasons in (
+            (("kinematics.py", "fk", "t"), {"--pose=j1=-1e76": pose}),
+            (("kinematics.py", "hold", "t"), {"--pose=j1=-1e76": pose, "--payload-g=1e76": None}),
+            (("kinematics.py", "reach", "t"),
+             {"--target=0,1e76,0": large, "--target=0,-1e76,0": large, "--tolerance=1e76": None}),
+            (("affordance.py", "t"), {"--target=0,1e76,0": large}),
+            (("affordance.py", "t", "--target=0,100,0"),
+             {"--payload-g=1e76": None, "--tolerance=1e76": None})):
+        for flag, reason in reasons.items():
+            answer = ask(arm(), *command, flag)
+            reason = reason or f"{flag.partition('=')[0]} must be at most 1e+75, got 1e+76"
+            assert refused(answer, reason), (command, flag, answer)
+
+
+def test_a_parts_list_says_that_a_joint_stands_past_its_stop():
+    """The list is made, because the parts are right all the same (ADR-0040)."""
+    robot = past_its_stop()
+    robot["policy"] = {"categories": ["none"], "taxonomy_version": "v0.1", "declared_by": "test"}
+    words = "joint 'j2' follows joint 'j1' and never moves: it stands at 2 rad whatever is set"
+    answer = ask(robot, "manifest.py", "t")
+    assert (answer.returncode, answer.stderr) == (0, ""), answer
+    assert f"Note: {words}" in " ".join(answer.stdout.split())
+    answer = ask(robot, "manifest.py", "t", "--as-project")
+    assert answer.returncode == 0 and f"note: {words}" in answer.stderr, answer
+    assert "never moves" not in answer.stdout and json.loads(answer.stdout)["requires"]
 
 
 def test_a_parts_list_takes_no_parts_from_another_robot():

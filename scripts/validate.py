@@ -56,6 +56,14 @@ SLIDES = {"lower": "lower_mm", "upper": "upper_mm",
 # A value this close to a limit is at the limit. `reach` prints its poses to six decimals, so a
 # joint at its limit comes back up to 5e-7 beyond it.
 STOP_TOLERANCE = 1e-6
+
+# The largest number that a record or a question may give, above or below 0. An answer multiplies
+# up to four such numbers with each other, as in the square of where a joint stands that follows
+# another one, and the largest float is about 1.8e308. It is a limit of the arithmetic and no claim
+# about hardware (ADR-0040). Dividing by the factor of a joint that follows another one is the other
+# way to a number too large, so that factor has a smallest size too.
+LARGEST, SMALLEST = 1e75, 1e-75
+IN_RANGE = f"a number between {-LARGEST:g} and {LARGEST:g}"
 # An actuator's figures whose rows are looked up by the supply voltage (ADR-0014).
 BY_VOLTAGE = ("stall_torque_nm", "continuous_torque_nm", "no_load_speed_rad_s",
               "stall_force_n", "continuous_force_n")
@@ -216,6 +224,16 @@ def reversed_ends(given: dict) -> list[str]:
             and given[low] > given[high]]
 
 
+def unsaid_joints(run: dict) -> list[str]:
+    """The joints that a cable run crosses and may stop without anybody having said where: nobody
+    confirmed the full travel, or only on a placeholder (ADR-0028), and there is no limit for the
+    joint. A limit for one joint says nothing about the others (ADR-0012, ADR-0040)."""
+    if run.get("permits_full_travel") and not cites_placeholder(run.get("source")):
+        return []
+    said = {limit["joint_id"] for limit in run.get("travel_limit") or []}
+    return [jid for jid in run.get("crosses") or [] if jid not in said]
+
+
 def unsaid_stops(limits: dict | None, joint_type: str | None) -> list[str]:
     """The stops of a joint that nobody has given, by the names they have on this type."""
     own = limit_fields(joint_type)
@@ -291,6 +309,8 @@ def past_a_stop(robot: dict, stops: list[tuple] | None = None) -> list[tuple[str
     `stops` are (joint_id, limits, what they are), like the travel a cable allows. Without them
     it is the limits of each joint itself."""
     joints = {joint.get("joint_id"): joint for joint in robot.get("joints") or []}
+    if unworkable(robot):
+        return []       # where those joints stand cannot be worked out, and that is said instead
     if stops is None:
         stops = [(jid, joint.get("limits"), "its own limit") for jid, joint in joints.items()]
     places, found = still(robot.get("joints") or []), []
@@ -307,6 +327,28 @@ def past_a_stop(robot: dict, stops: list[tuple] | None = None) -> list[tuple[str
             found.append((jid, f"follows joint '{rule.get('joint')}' and never moves: it stands "
                                f"at {at:.7g} {unit} whatever is set, and {what} stops it at "
                                f"{end:.7g} {unit} (ADR-0039)"))
+    return found
+
+
+def unworkable(robot: dict) -> list[tuple[str, str]]:
+    """The joints that follow others by a factor or an offset that nothing can be worked out with,
+    every joint between them counted, as (joint_id, words). Each number alone can be one that a
+    record may have (ADR-0040)."""
+    joints, found = {joint.get("joint_id"): joint for joint in robot.get("joints") or []}, []
+    for jid in joints:
+        lead, times, plus = jid, 1, 0
+        for _ in joints:        # joints that follow each other in a loop end here: another fault
+            rule = (joints.get(lead) or {}).get("mimic")
+            if not rule or not times:
+                break
+            lead, step = rule.get("joint"), rule.get("multiplier", 1)
+            plus, times = plus + times * rule.get("offset", 0), times * step
+            if abs(plus) > LARGEST or step and not SMALLEST <= abs(times) <= LARGEST:
+                found.append((jid, f"follows joint '{lead}' with the factor {times:g} and the "
+                                   f"offset {plus:g}, every joint between them counted. The factor "
+                                   f"has to be 0 or between {SMALLEST:g} and {LARGEST:g} in size, "
+                                   f"and the offset at most {LARGEST:g} (ADR-0040)"))
+                break
     return found
 
 
@@ -379,8 +421,9 @@ def tree_faults(robot: dict) -> list[tuple[str, str]]:
 
 
 def mimic_faults(robot: dict) -> list[tuple[str, str]]:
-    """Where a joint follows one that it cannot, or stands past its own limit whatever that one
-    does, as (joint_id or "", words): the form of `tree_faults` (ADR-0008, ADR-0039)."""
+    """Where a joint follows one that it cannot, or by a factor that nothing can be worked out
+    with, or stands past its own limit whatever that one does, as (joint_id or "", words): the form
+    of `tree_faults` (ADR-0008, ADR-0039, ADR-0040)."""
     joints = {joint.get("joint_id"): joint for joint in robot.get("joints") or []}
     faults = []
     for jid, joint in joints.items():
@@ -396,7 +439,7 @@ def mimic_faults(robot: dict) -> list[tuple[str, str]]:
             faults.append((jid, f"mimic names fixed joint '{target}', which never moves"))
         if joint.get("type") == "fixed":
             faults.append((jid, "a fixed joint cannot mimic; it has no value to follow"))
-    faults += past_a_stop(robot)
+    faults += unworkable(robot) + past_a_stop(robot)
     for jid in joints:
         seen, cur = set(), jid
         while cur and (m := joints.get(cur, {}).get("mimic")):
@@ -678,6 +721,10 @@ def departures(value, rule: dict, schema: dict, entry: str = "", path: str = "")
     if types and not any(TYPES[name][1](value) for name in types):
         yield fault("type", " or ".join(TYPES[name][0] for name in types))
         return
+    if types and finite(value) and abs(value) > LARGEST:
+        yield fault("too large", f"{IN_RANGE}: nothing can be worked out with a larger one "
+                                 f"(ADR-0040)")
+        return
     for keyword, allowed in (("const", [rule.get("const")]), ("enum", rule.get("enum"))):
         if keyword in rule and not any(value == one and isinstance(value, bool) == isinstance(
                 one, bool) for one in allowed):
@@ -855,7 +902,7 @@ def told(found, record: dict, wrong_units) -> tuple[list[Departure], bool]:
     """What to say of a record, and whether it has the shape of its schema: no field missing,
     unknown, of the wrong type or given more than once. What the values mean is the next
     question, and it takes a record of that shape. A number out of range, or a name of another
-    form, does not end the check.
+    form, does not end the check. A number too large to work with does (ADR-0040).
 
     `wrong_units` gives the places, as (entry, path), of the numbers that the caller refuses for
     their unit: for those the range of a unit that they do not have is no second fault."""
@@ -1360,13 +1407,17 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
             for jid in crossed:
                 if jid not in model["joints"]:
                     report.fail(rwhere, f"crosses joint '{jid}', not in the robot record")
-        moving = [jid for jid in crossed if jid not in never]
-        if moving and run.get("permits_full_travel") is None and not run.get("travel_limit"):
+        full = run.get("permits_full_travel")
+        left_open = [jid for jid in unsaid_joints(sourced(run, h)) if jid not in never]
+        if left_open:
             report.warn(
                 rwhere,
-                f"crosses {len(moving)} joint(s) with permits_full_travel null and no "
-                f"travel_limit: NOBODY CHECKED. Reachability over this robot over-claims "
-                f"and must say so (ADR-0012)",
+                f"crosses joint {', '.join(f'{jid!r}' for jid in left_open)} with "
+                f"permits_full_travel {shown(full)}{' on a placeholder' if full else ''} and no "
+                f"travel_limit there: "
+                + ("it stops somewhere, and nobody has said where" if full is False else
+                   "NOBODY CHECKED")
+                + ". Reachability over this robot over-claims and must say so (ADR-0012, ADR-0040)",
             )
         for tl in run.get("travel_limit") or []:
             jid, jtype = tl["joint_id"], types.get(tl["joint_id"])

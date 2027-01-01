@@ -928,6 +928,42 @@ def test_a_cable_over_a_joint_that_stands_still_has_nothing_to_check():
             assert warns(report, words) is not still, (joint, words)
 
 
+def test_a_cable_run_is_unchecked_joint_by_joint():
+    """A limit for one of its joints says nothing about the others, and `false` is no limit. The
+    answers named such joints all along, and this report did not (ADR-0040)."""
+    two = robot()
+    two["links"].append({"link_id": "tip", "part_id": "mechanical/tip"})
+    two["joints"].append({"joint_id": "j2", "type": "revolute", "parent": "arm", "child": "tip",
+                          "origin": {}, "axis": {"x": 0, "y": 0, "z": 1}, "limits": None,
+                          "source": SRC})
+    limits = [{"joint_id": joint, "lower_rad": -0.2, "upper_rad": 0.2, "how_determined": "measured"}
+              for joint in ("j1", "j2")]
+    todo = {"citation": "TODO(source): measure it"}
+    nobody, unsaid = "NOBODY CHECKED.", "it stops somewhere, and nobody has said where."
+    for cable, said in (
+            ({}, ("'j1', 'j2'", "null", nobody)),
+            ({"travel_limit": limits[:1]}, ("'j2'", "null", nobody)),
+            ({"permits_full_travel": False}, ("'j1', 'j2'", "false", unsaid)),
+            ({"permits_full_travel": False, "travel_limit": limits[1:]}, ("'j1'", "false", unsaid)),
+            ({"permits_full_travel": True, "source": todo},
+             ("'j1', 'j2'", "true on a placeholder", nobody)),
+            ({"permits_full_travel": True}, None),
+            ({"permits_full_travel": False, "travel_limit": limits}, None)):
+        report = check_folder(robots={"fixture": two}, harnesses={"h": harness(routing=[
+            {"run_id": "wrist", "crosses": ["j1", "j2"], **cable}])})
+        told = [line for line in report.warnings if "over-claims" in line]
+        assert report.failures == [] and len(told) == (said is not None), (cable, report.warnings)
+        for line in told:
+            joints, full, words = said
+            assert (f"crosses joint {joints} with permits_full_travel {full} and no travel_limit "
+                    f"there: {words}") in line, line
+    # A run that names no source has that of its harness.
+    report = check_folder(robots={"fixture": two}, harnesses={"h": harness(source=todo, routing=[
+        {"run_id": "wrist", "crosses": ["j1", "j2"], "permits_full_travel": True}])})
+    assert any("'j1', 'j2' with permits_full_travel true on a placeholder" in line
+               for line in report.warnings)
+
+
 def test_a_joint_that_follows_one_at_rest_is_at_rest_too():
     """Whichever of them comes first in the record. Where it stands comes down the chain: 0.5,
     then 0.5 + 0.25, then -2 times that."""

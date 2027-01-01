@@ -296,6 +296,16 @@ def test_a_link_leaves_out_its_sizes_on_a_placeholder_and_keeps_what_it_is_made_
                           "center_of_mass_mm": "None"}
 
 
+def test_a_made_part_without_a_source_has_no_size():
+    """The check refuses such a record, and its size was in the binding all the same. What the
+    part is made of is a name, and that stays (ADR-0040)."""
+    made = {"link_id": "l", "make": {"size_mm": {"x": 1, "y": 2, "z": 3}, "material": "petg"}}
+    for source, size in ((None, "None"), (TODO, "None"),
+                         (SRC, "Some(Vec3 { x: 1.0_f64, y: 2.0_f64, z: 3.0_f64 })")):
+        link = fields(emit_rust.render_link({**made, **({"source": source} if source else {})}))
+        assert (link["make_size_mm"], link["make_material"]) == (size, 'Some("petg")'), source
+
+
 def test_an_actuator_leaves_out_what_rests_on_a_placeholder():
     def actuator(source=SRC, row=SRC, gearbox=SRC, spread=SRC) -> str:
         def by(one, **part) -> dict:
@@ -341,8 +351,9 @@ def test_an_actuator_leaves_out_what_rests_on_a_placeholder():
         assert (whole["basis"], whole["spread_pct"]) == said
 
 
-def test_a_harness_leaves_out_what_rests_on_a_placeholder_and_never_a_cable_run():
-    """A cable crosses its joints whether or not somebody has looked how far it lets them go."""
+def test_a_harness_leaves_out_what_rests_on_a_placeholder_and_never_a_name():
+    """A cable crosses its joints whether or not somebody has looked how far it lets them go. The
+    joint that it may stop is named too, with no number beside it (ADR-0040)."""
     def harness(source=SRC, channel=SRC, run=SRC, limit=SRC, power=SRC) -> str:
         def by(one, **part) -> dict:
             return {**part, **({"source": one} if one else {})}
@@ -355,13 +366,14 @@ def test_a_harness_leaves_out_what_rests_on_a_placeholder_and_never_a_cable_run(
                                          how_determined="measured")])]))
     parts = {"channel": ("zero_offset: Some(Radians(0.1_f64))", "Channel {"),
              "run": ("permits_full_travel: Some(true)",),
-             "limit": ("HarnessTravelLimit { ", "upper: Some(Radians(0.2_f64))"),
+             "limit": ("lower: Some(Radians(-0.2_f64))", "upper: Some(Radians(0.2_f64))"),
              "power": ("supply_volts: Some(12.0_f64)", "shared_with_logic: Some(false)")}
     def there(text) -> set:
         """Which of these parts the text holds, each of them whole or not at all."""
         held = {part: {words in text for words in said} for part, said in parts.items()}
         assert all(len(found) == 1 for found in held.values()), held
-        assert 'id: "loom"' in text and 'crosses: &["j1"]' in text      # the run, in each of them
+        for name in 'id: "loom"', 'crosses: &["j1"]', 'HarnessTravelLimit { joint_id: "j1", ':
+            assert name in text
         return {part for part, found in held.items() if found == {True}}
     assert there(harness()) == there(harness(source=TODO)) == set(parts)
     for part in parts:

@@ -523,6 +523,34 @@ def with_a_limit(jtype: str, limit: str) -> str:
             f'<axis xyz="0 0 1"/><limit {limit}/></joint></robot>')
 
 
+def test_a_number_too_large_to_work_with_stops_the_import():
+    """A metre becomes 1000 mm, so the largest here is a thousandth of the largest in a record. In
+    a <limit> it stops nothing and comes in as UNKNOWN, as one that is not finite (ADR-0040)."""
+    for part, tag, field, value in PLACES:
+        if tag == "limit":
+            continue
+        given, three = f'{field}="{value}"', len(value.split()) == 3
+        for text, taken in (("1e73", False), ("-1e73", False), ("1e72", True), ("-1e72", True)):
+            text += " 0 0" * three
+            xml = READ.replace(given, f'{field}="{text}"')
+            if taken:
+                imported(xml)
+                continue
+            [said] = unreadable(xml)
+            assert said == (f'{part}: <{tag} {field}="{text}"> has to be '
+                            f'{"three numbers, each" if three else "a number"} between -1e+72 and '
+                            "1e+72 (ADR-0040)"), said
+    robot, _ = imported(READ.replace('xyz="1 2 3"', 'xyz="1e72 -1e72 0"'))
+    robot["tool"] = None        # the one field that no file says anything about
+    assert urdf.validate.first_fault(robot, "robot", tuple(robot)) is None
+    for said, limits in (("1e73", None), ("1e72", 1e72)):
+        stops = f'lower="-{said}" upper="{said}" effort="{said}" velocity="{said}"'
+        robot, notes = imported(with_a_limit("revolute", stops))
+        told = [note for note in notes if "imported as UNKNOWN" in note and stops in note]
+        got = robot["joints"][0].get("limits")
+        assert (got and got["upper_rad"], len(told)) == (limits, limits is None), (said, notes)
+
+
 def test_an_effort_or_a_velocity_of_zero_comes_in_as_unknown():
     """The format's own schema puts a 0 where nobody gave one, so a 0 says nothing. Neither does
     a number below 0, or one that is not finite (ADR-0035)."""

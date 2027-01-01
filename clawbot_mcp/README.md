@@ -13,12 +13,12 @@ python -m clawbot_mcp.server
 |---|---|
 | `list_robots` | what records exist, and `derivable`: whether `reach` has an answer over one, or what it lacks for that |
 | `list_actuators` | what drives them, and `capacity_derivable`: whether there is a continuous torque rating with a source |
-| `describe_robot` | the record verbatim; nothing is resolved |
+| `describe_robot` | the record verbatim; nothing is resolved. `warnings` names a joint that stands past its own stop (ADR-0040) |
 | `forward_kinematics` | where every link and the tool sit at a pose |
 | `reach` | sampled reachability, with sample count and seed |
 | `hold` | static gravity load per joint, labelled an upper bound |
 | `can_it` | the affordance verdict — four answers, none of them an unqualified yes |
-| `bill_of_parts` | the parts list in OpenBuildCore's vocabulary, with `size_is_placeholder` on every size that still cites `TODO(source)` |
+| `bill_of_parts` | the parts list in OpenBuildCore's vocabulary, with `size_is_placeholder` on every size that still cites `TODO(source)`, and the same warning among its `warnings` |
 | `export_urdf` | URDF with the weights and the limits it leaves out, or what in the record stops the export |
 | `validate` | every rule, read-only |
 
@@ -52,7 +52,9 @@ An input that cannot be used comes back as an error whose text says which one, a
 another robot; a `pose_json` that is not JSON, is not finite numbers (`true` and `false` are none,
 ADR-0039), names a joint the robot does not have, gives one twice (ADR-0038), or puts one where it
 cannot stand (ADR-0029); a `target_mm`
-that is not three finite numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero. It is
+that is not three finite numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero;
+`true` or `false` for one of these three or for `seed`; an angle, a position, a tolerance or a payload of more
+than 1e75 in size, with which nothing can be worked out (ADR-0040). It is
 raised as a `ToolError`, because from SDK 2.1 on an ordinary exception counts as a crash: the
 caller reads only which tool failed, and the rest is in the server's log.
 
