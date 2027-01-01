@@ -252,7 +252,7 @@ fn a_link_declares_exactly_one_kind() {
             let kinds = [
                 link.part_id.is_some(),
                 link.provenance_sha256.is_some(),
-                link.make_size_mm.is_some(),
+                link.make_material.is_some(),
             ]
             .iter()
             .filter(|b| **b)

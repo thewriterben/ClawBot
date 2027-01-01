@@ -252,8 +252,10 @@ impl fmt::Display for JointType {
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Mimic {
     pub joint: &'static str,
-    pub multiplier: f64,
-    pub offset: f64,
+    /// `None`, like `offset`, while the record has only a placeholder for a source:
+    /// the joint follows all the same, and nobody has said how (ADR-0039).
+    pub multiplier: Option<f64>,
+    pub offset: Option<f64>,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -280,8 +282,10 @@ pub struct Link {
     pub part_id: Option<&'static str>,
     pub provenance_sha256: Option<&'static str>,
     /// Bounding box of a fabricated link, in millimetres. Declared design intent,
-    /// not a measurement.
+    /// not a measurement. `None` for a fabricated link too, while the record has
+    /// only a placeholder for a source (ADR-0039).
     pub make_size_mm: Option<Vec3>,
+    /// Given for every fabricated link, and for no other.
     pub make_material: Option<&'static str>,
     /// Only where the mass is not obtainable from `part_id` or the provenance
     /// record. `None` means a static capacity derivation reports incomplete
@@ -299,7 +303,9 @@ pub struct Joint {
     pub kind: JointType,
     pub parent: &'static str,
     pub child: &'static str,
-    pub origin: Transform,
+    /// `None`, like `axis` and `gear_ratio`, while the record has only a placeholder
+    /// for a source. It never means the origin of the parent (ADR-0039).
+    pub origin: Option<Transform>,
     /// `None` where the format or the author did not state one. Never defaulted
     /// to (1,0,0) here, whatever `urdfdom` does (ADR-0007).
     pub axis: Option<Vec3>,
@@ -602,6 +608,8 @@ pub struct Harness {
     pub id: &'static str,
     pub robot_id: &'static str,
     pub controller_part_id: Option<&'static str>,
+    /// A channel that has only a placeholder for a source is not among them: nobody
+    /// has said yet how that joint is wired (ADR-0039).
     pub channels: &'static [Channel],
     pub routing: &'static [CableRun],
     pub power: Power,
@@ -656,7 +664,7 @@ pub const ROBOTS: &[Robot] = &[
             id: "base",
             part_id: None,
             provenance_sha256: None,
-            make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
+            make_size_mm: None,
             make_material: Some("petg"),
             mass_g: None,
             center_of_mass_mm: None,
@@ -665,7 +673,7 @@ pub const ROBOTS: &[Robot] = &[
             id: "yoke",
             part_id: None,
             provenance_sha256: None,
-            make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
+            make_size_mm: None,
             make_material: Some("petg"),
             mass_g: None,
             center_of_mass_mm: None,
@@ -674,7 +682,7 @@ pub const ROBOTS: &[Robot] = &[
             id: "head",
             part_id: None,
             provenance_sha256: None,
-            make_size_mm: Some(Vec3 { x: 1.0_f64, y: 1.0_f64, z: 1.0_f64 }),
+            make_size_mm: None,
             make_material: Some("petg"),
             mass_g: None,
             center_of_mass_mm: None,
@@ -686,24 +694,24 @@ pub const ROBOTS: &[Robot] = &[
             kind: JointType::Revolute,
             parent: "base",
             child: "yoke",
-            origin: Transform { xyz_mm: Vec3 { x: 0.0_f64, y: 0.0_f64, z: 1.0_f64 }, rpy_rad: Vec3 { x: 0.0_f64, y: 0.0_f64, z: 0.0_f64 } },
-            axis: Some(Vec3 { x: 0.0_f64, y: 0.0_f64, z: 1.0_f64 }),
+            origin: None,
+            axis: None,
             limits: None,
             mimic: None,
             actuator_id: Some("mg90s-clone-unbranded"),
-            gear_ratio: Some(1.0_f64),
+            gear_ratio: None,
         },
         Joint {
             id: "tilt",
             kind: JointType::Revolute,
             parent: "yoke",
             child: "head",
-            origin: Transform { xyz_mm: Vec3 { x: 0.0_f64, y: 0.0_f64, z: 1.0_f64 }, rpy_rad: Vec3 { x: 0.0_f64, y: 0.0_f64, z: 0.0_f64 } },
-            axis: Some(Vec3 { x: 0.0_f64, y: 1.0_f64, z: 0.0_f64 }),
+            origin: None,
+            axis: None,
             limits: None,
             mimic: None,
             actuator_id: Some("mg90s-clone-unbranded"),
-            gear_ratio: Some(1.0_f64),
+            gear_ratio: None,
         },
         ],
     },

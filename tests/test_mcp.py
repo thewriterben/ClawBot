@@ -263,6 +263,8 @@ BAD_POSES = (
     ("[1, 2]", "got [1, 2]"),
     ('{"j": "left"}', "got \"left\" for 'j'"),
     ('{"j": null}', "got null for 'j'"),
+    ('{"j": true}', "got true for 'j'"),                 # which Python counts as 1
+    ('{"j": false}', "got false for 'j'"),
     ('{"j": NaN}', "got NaN for 'j'"),
     ('{"j": 1e999}', "got Infinity for 'j'"),
     ('{"j": 1' + "0" * 400 + "}", "to a finite number"),       # too large for a float
@@ -488,6 +490,22 @@ def test_a_broken_file_reaches_the_caller_with_its_fault():
         assert sent.is_error and text in sent.content[0].text, sent
 
 
+def test_every_tool_that_works_something_out_names_a_joint_past_its_stop():
+    """One that never moves, so that no pose is to blame (ADR-0039)."""
+    from test_command_line import arm
+    robot = arm("l2")
+    robot["links"].append({**robot["links"][1], "link_id": "l2"})
+    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "parent": "l1", "child": "l2",
+                            "mimic": {"joint": "j1", "multiplier": 0, "offset": 2}})
+    server = load()
+    for tool, arguments, _ in WITHOUT_ITS_FILE:
+        if tool in ("describe_robot", "bill_of_parts", "list_actuators"):
+            continue        # what the record holds, and nothing that is worked out from it
+        with _only_robot(server, json.dumps(robot)):
+            said = _ask(server, "call_tool", tool, arguments).content[0].text
+        assert "joint 'j2'" in said and "never moves: it stands at 2 rad" in said, tool
+
+
 def test_a_field_that_a_file_gives_twice_reaches_the_caller():
     """Nothing in the record that Python makes of such a file shows it, so every tool went on with
     the last value (ADR-0038). A list names the record and its fault, as for any other one."""
@@ -503,7 +521,8 @@ def test_a_field_that_a_file_gives_twice_reaches_the_caller():
                 answer = getattr(server, tool)(**arguments)
             except server.ToolError as exc:
                 answer = str(exc)
-        assert any(fault.startswith(words) for fault in report["failures"]), (tool, report)
+        said = f"{directory}/{words}"
+        assert any(fault.startswith(said) for fault in report["failures"]), (tool, report)
         if tool.startswith("list_"):
             key = f"{directory.removesuffix('s')}_id"
             assert [*answer[0]] == [key, "fault"] and answer[0][key] == "t", answer
@@ -726,7 +745,7 @@ def test_validate_reports_a_joint_whose_actuator_has_no_record():
     actuator = {"schema_version": 0, "actuator_id": "a", "type": "hobby-servo", **cited}
     with _only_robot(server, json.dumps(robot)):
         assert server.validate()["failures"] == [
-            "t joint 'j1': actuator_id 'a' is not in data/actuators/"]
+            "robots/t.json joint 'j1': actuator_id 'a' is not in data/actuators/"]
     with _only_robot(server, json.dumps(robot), actuators=json.dumps(actuator)):
         assert server.validate()["valid"]
 

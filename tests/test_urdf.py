@@ -84,6 +84,58 @@ def test_a_number_that_the_import_reads_is_one_or_stops_it():
             == sorted(expected))
 
 
+# What may be there once: its part, its tag, how READ gives it, and what holds it.
+GIVEN_ONCE = (
+    ("link 'arm'", "inertial", READ[READ.index("<inertial>"):READ.index("</inertial>") + 11], ""),
+    ("link 'arm'", "mass", '<mass value="4"/>', " in <inertial>"),
+    ("link 'arm'", "origin", '<origin xyz="1 2 3"/>', " in <inertial>"),
+    ("joint 'j'", "parent", '<parent link="base"/>', ""),
+    ("joint 'j'", "child", '<child link="arm"/>', ""),
+    ("joint 'j'", "origin", '<origin xyz="5 6 7" rpy="0.1 0.2 0.3"/>', ""),
+    ("joint 'j'", "axis", '<axis xyz="0 0 1"/>', ""),
+    ("joint 'j'", "limit", '<limit lower="-1" upper="1.5" effort="8" velocity="9"/>', ""),
+    ("joint 'k'", "mimic", '<mimic joint="j" multiplier="2" offset="0.5"/>', ""),
+)
+
+
+def test_an_element_that_is_given_twice_stops_the_import():
+    """The first one counted, and nothing said that there was another (ADR-0039)."""
+    for part, tag, given, inside in GIVEN_ONCE:
+        assert READ.count(given) == 1, given
+        for times in (2, 3):
+            assert unreadable(READ.replace(given, given * times)) == [
+                f"{part}: <{tag}>{inside} is given {times} times; it has to be given once, "
+                "because nothing says which one counts (ADR-0039)"]
+
+
+def test_what_may_be_there_twice_and_what_nothing_reads_stop_no_import():
+    """A link may have several pictures and shapes. The import keeps nothing of an <inertia> or a
+    <safety_controller>, so nothing depends on which of two counts."""
+    xml = READ.replace("</inertial>", '<inertia ixx="1"/>' * 2 + "</inertial>"
+                       + "<visual/>" * 2 + "<collision/>" * 2)
+    robot, _ = imported(xml.replace('<axis xyz="0 0 1"/>',
+                                    '<axis xyz="0 0 1"/>' + "<safety_controller/>" * 2))
+    plain, _ = imported(READ)
+    for named, part in (("link_id", "links"), ("joint_id", "joints"), ("axis", "joints")):
+        assert ([one.get(named) for one in robot[part]] == [one.get(named) for one in plain[part]])
+
+
+def test_a_joint_that_never_moves_past_its_stop_is_named_both_ways():
+    """The import keeps what the file says and names it. No file is written from it (ADR-0039)."""
+    def still_at(offset):
+        return imported(READ.replace('multiplier="2" offset="0.5"',
+                                     f'multiplier="0" offset="{offset}"'))
+    said = ("joint 'k': follows joint 'j' and never moves: it stands at 3 rad whatever is set, and "
+            "its own limit stops it at 2.5 rad (ADR-0039)")
+    robot, notes = still_at(3)
+    assert said in notes
+    xml, refusals = urdf.export_urdf({**robot, "tool": None})
+    assert xml is None and said in refusals
+    robot, notes = still_at(2.5)
+    refusals = urdf.export_urdf({**robot, "tool": None})[1]
+    assert not [words for words in notes + refusals if "ADR-0039" in words]
+
+
 def test_a_file_that_is_no_robot_description_stops_the_import():
     no_xml = "it cannot be read as XML: "
     for text, words in (("", no_xml), ("no XML", no_xml), ("<robot>", no_xml),

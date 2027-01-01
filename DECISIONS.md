@@ -1486,7 +1486,7 @@ So a ceiling can sit above what is achievable, below it, or anywhere between, an
 ## ADR-0028 - A placeholder refuses a derivation; it is not an assumption an answer can carry
 
 **Date:** 2026-08-24
-**Status:** accepted
+**Status:** accepted (since ADR-0039 a placeholder is no value in the Rust binding either)
 
 **Context.** `example/robot.template.json` has said, since it was written:
 
@@ -1526,7 +1526,7 @@ Two millimetres - the sum of two `z: 1` stand-ins - formatted exactly like a fac
 ## ADR-0029 - A pose the robot cannot take is refused, and a robot with several ends names the one with the tool
 
 **Date:** 2026-12-24
-**Status:** accepted (carries out ADR-0012 for two of its three claims; completes ADR-0008)
+**Status:** accepted (carries out ADR-0012 for two of its three claims; completes ADR-0008; ADR-0039 decides what it leaves open about a follower that never moves)
 
 **Context.** Two kinds of question got a confident answer about a robot that does not exist.
 
@@ -1551,7 +1551,7 @@ Two millimetres - the sum of two `z: 1` stand-ins - formatted exactly like a fac
 
 **Rejected: taking the first end, or answering for every end.** The order in which a record lists its joints says nothing about the hardware. One answer per end would be true and may come later, but it changes the shape of every answer for something the record settles with one field.
 
-**Left out.** The actuator's own travel, the third claim of ADR-0012, is still read by no derivation, and the actuator schema, which said that one takes the tighter of the two, now says so. A joint angle would first have to become an angle of the actuator, and two things are missing for that. No field says which zero a recorded travel counts from: `towerpro-mg90s` has -pi/2 to pi/2, `dynamixel-xm430-w350` has 0 to 2 pi. And the one conversion there is, `Channel::actuator_angle` in the Rust binding, does not apply the gear ratio. Also left out: a follower with a `multiplier` of 0 never moves, and its limits are not checked.
+**Left out.** The actuator's own travel, the third claim of ADR-0012, is still read by no derivation, and the actuator schema, which said that one takes the tighter of the two, now says so. A joint angle would first have to become an angle of the actuator, and two things are missing for that. No field says which zero a recorded travel counts from: `towerpro-mg90s` has -pi/2 to pi/2, `dynamixel-xm430-w350` has 0 to 2 pi. And the one conversion there is, `Channel::actuator_angle` in the Rust binding, does not apply the gear ratio. Also left out: a follower with a `multiplier` of 0 never moves, and its limits are not checked. Since ADR-0039 they are.
 
 **What does not change.** `validate.py` warns about several ends without a name and does not fail. Such a record is honest about what it does not say, like one with missing limits. The robot record in `data/` answers exactly as before.
 
@@ -1878,7 +1878,7 @@ The two lists of the server did worse. The examples come from trial records that
 ## ADR-0038 - A field that a file gives twice is a fault, and a list calls derivable what has an answer
 
 **Date:** 2027-01-01
-**Status:** accepted (decides what ADR-0037 leaves open; widens ADR-0034 to a value that is lost before the record is checked)
+**Status:** accepted (decides what ADR-0037 leaves open; widens ADR-0034 to a value that is lost before the record is checked; ADR-0039 decides what it leaves open about a URDF file)
 
 **Context.** Two things looked in order and were not. The examples come from trial records that describe no hardware.
 
@@ -1903,8 +1903,44 @@ The two lists of the server did worse. The examples come from trial records that
 **What this does not settle.**
 
 - The supply voltage. `hold` needs a torque at the voltage that the harness supplies (ADR-0014), and `capacity_derivable` does not ask about it.
-- An element that is there twice in a joint of a URDF file. The import takes the first one and does not say so.
+- An element that is there twice in a joint of a URDF file. The import takes the first one and does not say so. Since ADR-0039 it names the element and stops.
 - An option that is given twice on a command line. The last one counts.
 - The arguments of a call to the MCP server. The SDK reads that JSON, and this code sees only what is left of it.
 
 **Consequences.** The files in `data/` give every field once, so no answer about them changes. The list now says what the one robot in it lacks. A test reads the JSON files of this repository, the schemas too, and fails where a field is there twice.
+
+## ADR-0039 - A placeholder is no value in the Rust binding, and a joint that never moves is held to its stops
+
+**Date:** 2027-01-01
+**Status:** accepted (carries ADR-0028 into the Rust binding; decides what ADR-0029 and ADR-0038 leave open)
+
+**Context.** Five small things looked in order and were not. Apart from the first, the examples come from trial records that describe no hardware.
+
+- The robot in `data/` has three parts of 1 mm by 1 mm by 1 mm. Those sizes are placeholders, their source says `TODO(source)`, and the scripts work nothing out from them (ADR-0028). In the Rust binding they stood as `Some(...)`, like a measured size. `Option` is there so that a consumer sees what nobody knows.
+- A joint that follows another one with a `multiplier` of 0 never moves. It stands at its `offset`, whatever pose is asked for. ADR-0029 left its stops unchecked, so with an offset of 1.5 rad and a stop at 1 rad every answer put the arm where it cannot stand.
+- Where a joint or a link of a URDF file has an element twice, the import took the first one and did not say so.
+- `true` counted as an angle of 1 rad, and `false` as 0. Python takes them for numbers.
+- `validate.py` named a record by its file and not by its folder. A robot and an actuator in files of one name looked alike in its report.
+
+**Decision, for a placeholder in the Rust binding.** A number that rests on a placeholder is `None` there. What vouches for it is its own source, or that of the record around it where it has none. A row of a torque table, a channel of the controller and a travel limit are left out whole: a channel without its numbers would still say `inverted: false`, and nobody has looked which way round that motor sits. Names and structure stay, because nobody has to measure them: which link a joint leads to, which motor moves it, what a part is made of, which joint it follows, which joints a cable crosses. By how much a joint follows, and whether a cable permits full travel, is `None` then.
+
+**Decision, for a joint that never moves.** It has to stand within its own stops, and within what each cable leaves it. A joint never moves if it follows another one with a `multiplier` of 0, or if it follows one that never moves itself. `validate.py` names it, where it stands, and the stop that it is past. `fk`, `reach`, `hold` and `affordance` answer `incomplete` for that robot, and the URDF export writes no file. A URDF file with such a joint can still be imported, and the import names it. The pose is not refused, because no other pose would help. A stop that rests on a placeholder stops nothing, and a follow rule that does says nothing about where the joint stands. A millionth of a radian or of a millimetre past the stop still passes, as it does in a pose.
+
+**Decision, for an element that a URDF file has twice.** The import names it and stops, also where the two are equal. That holds for each element that it reads and that belongs there once: `parent`, `child`, `origin`, `axis`, `limit` and `mimic` of a joint, `inertial` of a link, and `mass` and `origin` within that. What may be there several times, a `visual` for example, stops nothing.
+
+**Decision, for `true` and `false` in a pose.** They are no angles. The pose is refused, and the text names the joint.
+
+**Decision, for the report of `validate.py`.** Every record is named with its folder, as in `robots/arm.json`.
+
+**Rejected: leave the number in the binding, and mark it as a placeholder.** A consumer would have to know of the mark and ask for it. `None` cannot be passed over.
+
+**Rejected: write no binding from a record with a placeholder.** The robot in `data/` has one in every part. Its names, its tree and its motors are real, and a consumer can build on them before anybody has measured it.
+
+**Rejected: refuse the pose of a robot with such a joint.** The text would send the caller to look for another pose, and there is none.
+
+**What this does not settle.**
+
+- A size of a made part that names no source at all. `validate.py` refuses such a record, and the generator still writes the size into the binding.
+- `describe_robot` and `bill_of_parts` show what a record holds. They do not say that a joint in it stands past its stop.
+
+**Consequences.** No joint in `data/` follows another one, so no answer about the robot there changes. In the Rust binding the sizes of its three parts are `None` now, and so are the place, the axis and the gear ratio of its two joints, until a source takes the place of the placeholder. `Joint::origin`, `Mimic::multiplier` and `Mimic::offset` are an `Option` now, and code that reads them has to be changed. Oh-Ben-Claw reads the joint limits from the crate today, and none of these.
