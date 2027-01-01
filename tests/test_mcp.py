@@ -350,16 +350,46 @@ def test_an_amount_that_is_not_finite_is_refused():
                 raise AssertionError(f"{tool} answered with {name} = {amount}")
 
 
-def test_a_damaged_record_is_a_fault_not_a_refusal():
-    """The caller did nothing wrong, so nothing may tell it that it did."""
+# Every tool that reads a file, asked while the one in the folder named last is broken.
+WITHOUT_ITS_FILE = (
+    *((tool, {"robot_id": "t"}, "robots")
+      for tool in ("describe_robot", "forward_kinematics", "reach", "hold", "bill_of_parts",
+                   "export_urdf")),
+    ("can_it", {"robot_id": "t", "target_mm": "0,0,0"}, "robots"),
+    ("bill_of_parts", {"robot_id": "t", "assembly_id": "theirs"}, "assemblies"),
+    ("bill_of_parts", {"robot_id": "t", "harness_id": "theirs"}, "harnesses"),
+    ("list_robots", {}, "robots"),
+    ("list_actuators", {}, "actuators"),
+)
+
+
+def test_a_broken_file_reaches_the_caller_with_its_fault():
+    """An error reads like a mistake of the caller, and here they made none. So the text says
+    which file it is, what is wrong with it and where that is corrected (ADR-0037)."""
     server = load()
-    with _only_robot(server, "{ not json"):
-        try:
-            server.describe_robot("t")
-        except server.validate_lib.Unclear as exc:
-            assert not isinstance(exc, server.ToolError) and "invalid JSON" in str(exc)
-            return
-    raise AssertionError("a record that is not JSON raised no Unclear")
+    for tool, arguments, directory in WITHOUT_ITS_FILE:
+        files = {"robots": BARE, **THEIRS, directory: "{ not json"}
+        with _only_robot(server, files.pop("robots"), **files):
+            folder = str(server.ROOT)
+            try:
+                answer = getattr(server, tool)(**arguments)
+            except server.ToolError as exc:
+                text = str(exc)
+            else:
+                raise AssertionError(f"{tool} answered {answer}")
+            sent = _ask(server, "call_tool", tool, arguments)
+        assert text.startswith("t.json: invalid JSON: "), text
+        assert text.endswith(f". That is a fault in data/{directory}/, and this has no answer "
+                             f"until it is corrected there"), text
+        assert folder not in text, text
+        assert sent.is_error and text in sent.content[0].text, sent
+
+
+def test_every_tool_that_reads_a_file_is_asked_without_it():
+    """A tool that comes later needs its line in the table. `validate` needs none: it answers
+    with the list of what is wrong, and such a file is in it."""
+    asked = {tool for tool, _, _ in WITHOUT_ITS_FILE}
+    assert {tool.name for tool in _ask(load(), "list_tools").tools} == asked | {"validate"}
 
 
 def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
@@ -469,8 +499,8 @@ def test_a_record_with_a_fault_gives_no_bill_of_parts():
 
 
 def test_a_robot_that_two_files_describe_gets_no_answer():
-    """The first of the two was taken, without a word. It stays the fault it is, and is not put
-    down to the caller."""
+    """The first of the two was taken, without a word. Both are named, and the fault is in
+    them and not in what was asked."""
     server = load()
     with _only_robot(server, json.dumps({"robot_id": "t"})):
         robots = server.ROOT / "data" / "robots"
@@ -479,9 +509,9 @@ def test_a_robot_that_two_files_describe_gets_no_answer():
         for tool in server.describe_robot, server.bill_of_parts:
             try:
                 tool("t")
-            except server.validate_lib.Unclear as exc:
+            except server.ToolError as exc:
                 assert "t.json and u.json: each is the record of robot 't'" in str(exc)
-                assert not isinstance(exc, server.ToolError)
+                assert "That is a fault in data/robots/" in str(exc)
             else:
                 raise AssertionError(f"{tool.__name__} answered")
 
@@ -490,13 +520,59 @@ def test_a_list_does_not_leave_out_a_file_that_it_cannot_read():
     """It would look complete."""
     server = load()
     with _only_robot(server, "[]", actuators="[]"):
-        for listed in server.list_robots, server.list_actuators:
+        for listed, directory in ((server.list_robots, "robots"),
+                                  (server.list_actuators, "actuators")):
             try:
                 answer = listed()
-            except server.validate_lib.Unclear as exc:
+            except server.ToolError as exc:
                 assert str(exc).startswith("t.json: "), exc
+                assert f"That is a fault in data/{directory}/" in str(exc), exc
             else:
                 raise AssertionError(f"{listed.__name__} answered {answer}")
+
+
+def test_a_list_names_the_fault_of_a_record_and_shows_the_others():
+    """`links: 5` ended the whole list in a crash, and `links: "x"` counted as one link."""
+    server = load()
+    actuator = {"actuator_id": "t", "source": {"citation": "test fixture"}}
+    for listed, directory, record, fields, values in (
+            (server.list_robots, "robots", json.loads(BARE),
+             ("base_link", "links", "joints", "tool", "source"), (5, [5], {"x": 5})),
+            (server.list_robots, "robots", json.loads(BARE),
+             ("links", "joints", "source"), (None, "x")),
+            (server.list_actuators, "actuators", actuator,
+             ("stall_torque_nm", "continuous_torque_nm", "gearbox", "source"),
+             (5, "x", [5], {"x": 5}))):
+        key = directory.removesuffix("s") + "_id"
+        for field in fields:
+            for value in values:
+                files = {"robots": BARE, directory: json.dumps({**record, field: value})}
+                with _only_robot(server, files.pop("robots"), **files):
+                    (server.ROOT / "data" / directory / "u.json").write_text(
+                        json.dumps({**record, key: "u"}), encoding="utf-8")
+                    faulty, sound = listed()
+                fault = faulty.pop("fault")
+                assert faulty == {key: "t"}, faulty
+                assert fault.startswith("t.json: ") and field in fault, fault
+                assert sound[key] == "u" and "fault" not in sound, sound
+
+
+def test_a_list_asks_of_a_record_what_the_answers_ask():
+    """`derivable` was true of a robot that says nothing about a tool, and of one with a joint
+    without a source. Every derivation over them is incomplete."""
+    server = load()
+    unsourced = json.loads(BARE)
+    del unsourced["joints"][0]["source"]
+    records = [unsourced]
+    for field in "base_link", "links", "joints", "tool", "source":
+        records.append(json.loads(BARE))
+        del records[-1][field]
+    for record in records:
+        with _only_robot(server, json.dumps(record)):
+            [entry] = server.list_robots()
+            answer = server.forward_kinematics("t")
+        assert answer["verdict"] == "incomplete" and set(entry) == {"robot_id", "fault"}, entry
+        assert answer["missing"] in entry["fault"] and answer["detail"] in entry["fault"], entry
 
 
 def test_validate_reports_a_joint_whose_actuator_has_no_record():
