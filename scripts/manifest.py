@@ -48,6 +48,7 @@ import textwrap
 from collections import defaultdict
 from pathlib import Path
 
+import kinematics
 import validate   # the citation gate lives there; ADR-0028 reuses it
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -207,11 +208,12 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
         "designed": provenance,
         "uncatalogued": [{"what": k, "qty": q} for k, q in sorted(uncatalogued.items())],
     }
-    placeheld = placeholder_refusals(robot)
-    if placeheld:
-        manifest["warnings"] = [
-            f"this bill of parts is not printable, and a project from it is refused: "
-            f"the record {detail}" for detail in placeheld]
+    warnings = [f"this bill of parts is not printable, and a project from it is refused: "
+                f"the record {detail}" for detail in placeholder_refusals(robot)]
+    warnings += [f"the parts are right all the same, but no question about where this robot "
+                 f"stands has an answer: {words}" for words in kinematics.contradictions(robot)]
+    if warnings:
+        manifest["warnings"] = warnings
     return manifest
 
 
@@ -405,6 +407,12 @@ def render(manifest: dict, robot: dict) -> str:
                    "answers")
         out.append("  'incomplete', and URDF export refuses (ADR-0003, ADR-0007).")
 
+    for words in kinematics.contradictions(robot):
+        out.append(textwrap.fill(f"Note: {words}. The bill of parts is unaffected, but no question "
+                                 f"about where this robot stands has an answer until the record is "
+                                 f"corrected (ADR-0040).", 78, initial_indent="  ",
+                                 subsequent_indent="  "))
+
     return "\n".join(out)
 
 
@@ -454,7 +462,7 @@ def main() -> int:
             print(f"REFUSED: cannot emit an OpenBuildCore project for "
                   f"'{args.robot_id}'.\n\n  {exc}", file=sys.stderr)
             return 1
-        for note in notes:
+        for note in [*notes, *kinematics.contradictions(robot)]:
             print(f"note: {note}", file=sys.stderr)
         print("note: the declaration travels as `policy_categories`, machine-readable. "
               "Its taxonomy_version does not — BINGO pins an id's meaning by freezing "

@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import sys
 from pathlib import Path
+from typing import Annotated
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -45,12 +46,26 @@ import validate as validate_lib  # noqa: E402
 try:
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
+    from pydantic import BeforeValidator
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(
         "Missing or too-old dependency. Run: pip install -r clawbot_mcp/requirements.txt"
     ) from exc
 
 server = MCPServer("clawbot")
+
+
+def _no_flag(value):
+    """pydantic reads `true` as 1, so a payload of `true` would weigh 1 g (ADR-0040). It has to be
+    a ValueError: of the errors raised in here, only that one reaches the caller with its text."""
+    if isinstance(value, bool):
+        raise ValueError(f"must be a number, got {validate_lib.shown(value)}")
+    return value
+
+
+# An amount that a caller gives. In a tool's schema it stays a plain number.
+Number = Annotated[float, BeforeValidator(_no_flag)]
+Whole = Annotated[int, BeforeValidator(_no_flag)]
 
 # A sampled reach with a large enough N is a denial of service against this
 # process. Clamp, and REPORT the clamp — silently honouring it and silently
@@ -212,8 +227,14 @@ def list_actuators() -> list:
 @server.tool()
 def describe_robot(robot_id: str) -> dict:
     """The full robot record, verbatim. Nothing is resolved: a `part_id` and a
-    `provenance_ref` are stored, not looked up (ADR-0006)."""
-    return _robot(robot_id)
+    `provenance_ref` are stored, not looked up (ADR-0006).
+
+    `warnings` is no field of the record. It is there only when no pose can answer a
+    question about this robot, and says why: a joint stands past a stop whatever is set, for
+    example (ADR-0040)."""
+    robot = _robot(robot_id)
+    warnings = kin.contradictions(robot)
+    return {**robot, "warnings": warnings} if warnings else robot
 
 
 @server.tool()
@@ -230,8 +251,8 @@ def forward_kinematics(robot_id: str, pose_json: str = "") -> dict:
 
 
 @server.tool()
-def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
-          samples: int = 20000, seed: int = 0) -> dict:
+def reach(robot_id: str, target_mm: str = "", tolerance_mm: Number = 5.0,
+          samples: Whole = 20000, seed: Whole = 0) -> dict:
     """Sampled reachability. `target_mm` is "X,Y,Z" relative to base_link;
     omit it for the sampled extent of the whole workspace.
 
@@ -251,7 +272,7 @@ def reach(robot_id: str, target_mm: str = "", tolerance_mm: float = 5.0,
 
 
 @server.tool()
-def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
+def hold(robot_id: str, pose_json: str = "", payload_g: Number = 0.0) -> dict:
     """Static gravity load per joint at a held pose, against continuous actuator
     torque. `pose_json` is read as in `forward_kinematics`, and a pose the robot
     cannot take is refused in the same way (ADR-0029).
@@ -274,8 +295,8 @@ def hold(robot_id: str, pose_json: str = "", payload_g: float = 0.0) -> dict:
 
 
 @server.tool()
-def can_it(robot_id: str, target_mm: str, payload_g: float = 0.0,
-           tolerance_mm: float = 5.0, samples: int = 20000, seed: int = 0) -> dict:
+def can_it(robot_id: str, target_mm: str, payload_g: Number = 0.0,
+           tolerance_mm: Number = 5.0, samples: Whole = 20000, seed: Whole = 0) -> dict:
     """Can this body put its tool there and hold that load?
 
     Four verdicts, and **none of them is an unqualified yes** (ADR-0015):
@@ -312,7 +333,9 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
 
     The plain bill of parts needs no declaration. There a size that is still a
     placeholder is marked `size_is_placeholder`, and `warnings` gives the reason not
-    to print from the list.
+    to print from the list. It also names a joint that stands past a stop whatever is
+    set: the parts are right, and no question about where this robot stands has an
+    answer (ADR-0040).
 
     A record with a fault gets no list in either form: `verdict` is then `refused`, and
     `refusals` names every fault (ADR-0036).

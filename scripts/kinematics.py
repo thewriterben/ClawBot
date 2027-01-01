@@ -223,10 +223,7 @@ def cables(robot_id: str) -> list[tuple]:
     for run in routing(robot_id) or []:
         limits = [validate.sourced(limit, run) for limit in run.get("travel_limit") or []]
         found += [(run["run_id"], limit["joint_id"], limit) for limit in limits]
-        if not run.get("permits_full_travel") or validate.cites_placeholder(run.get("source")):
-            said = {limit["joint_id"] for limit in limits}
-            found += [(run["run_id"], jid, None)
-                      for jid in run.get("crosses") or [] if jid not in said]
+        found += [(run["run_id"], jid, None) for jid in validate.unsaid_joints(run)]
     return found
 
 
@@ -304,7 +301,9 @@ def refuse_faulty_record(robot: dict) -> None:
     weigh anything.
 
     A cable can stop any joint, so the harness records have to be readable too. And a joint that
-    never moves and stands past a stop contradicts its own record in every pose (ADR-0039)."""
+    never moves and stands past a stop contradicts its own record in every pose (ADR-0039), and
+    where one stands that follows others by a factor too large or too small cannot be worked out
+    (ADR-0040)."""
     fault = validate.first_fault(robot, "robot", READS["robot"])
     if fault:
         raise Incomplete(fault.entry or fault.path, fault.words)
@@ -315,10 +314,31 @@ def refuse_faulty_record(robot: dict) -> None:
                          f"more than one {word} has this name, and nothing but its name says "
                          f"which {word} is meant (ADR-0008)")
     harnesses(robot.get("robot_id"))
-    across = [(jid, limit, f"cable run '{run}'")
-              for run, jid, limit in cables(robot.get("robot_id"))]
-    for jid, words in validate.past_a_stop(robot) + validate.past_a_stop(robot, across):
+    for jid, words in [*validate.unworkable(robot), *validate.past_a_stop(robot),
+                       *past_a_cable(robot)]:
         raise Incomplete(f"joint '{jid}'", words)
+
+
+def past_a_cable(robot: dict) -> list[tuple[str, str]]:
+    """The joints that never move and stand past what a cable leaves them (ADR-0039)."""
+    return validate.past_a_stop(robot, [(jid, limit, f"cable run '{run}'")
+                                        for run, jid, limit in cables(robot.get("robot_id"))])
+
+
+def contradictions(robot: dict) -> list[str]:
+    """What no pose mends in a robot whose joints can be read, each in words: a joint that stands
+    past a stop whatever is set, or one that follows others by a factor that nothing can be worked
+    out with. For the description of a robot and the list of its parts, which are right all the
+    same (ADR-0040). What keeps the joints from being read comes first, and the check names it."""
+    if validate.first_fault(robot, "robot", ("joints",)) or validate.doubles(robot):
+        return []
+    found = [f"joint '{jid}' {words}"
+             for jid, words in [*validate.unworkable(robot), *validate.past_a_stop(robot)]]
+    try:
+        found += [f"joint '{jid}' {words}" for jid, words in past_a_cable(robot)]
+    except Incomplete as exc:
+        found.append(f"whether a cable leaves every joint its place is unknown: {exc}")
+    return found
 
 
 def refuse_on_placeholder(robot: dict, *scopes: str) -> None:
@@ -982,6 +1002,9 @@ def parse_target(text: str) -> tuple:
         point = ()
     if len(point) != 3 or not all(map(math.isfinite, point)):
         raise ValueError(f"is not three finite numbers in the form X,Y,Z: {text!r}")
+    if max(map(abs, point)) > validate.LARGEST:
+        raise ValueError(f"has a number that is too large to work with: {text!r}. Each has to be "
+                         f"{validate.IN_RANGE}")
     return point
 
 
@@ -991,8 +1014,9 @@ def check_pose(robot: dict, pose: dict) -> None:
     for joint_id, value in pose.items():
         # No joint sits at infinity (which is how Python reads 1e999), at NaN, or at an
         # integer too large for a float. And `true` is no number, though Python counts it as 1.
-        if not validate.finite(value):
-            raise ValueError(f"must map joint_id to a finite number, "
+        if not validate.finite(value) or abs(value) > validate.LARGEST:
+            wanted = validate.IN_RANGE if validate.finite(value) else "a finite number"
+            raise ValueError(f"must map joint_id to {wanted}, "
                              f"got {validate.shown(value)} for '{joint_id}'")
     try:
         refuse_faulty_record(robot)
@@ -1030,11 +1054,12 @@ def check_pose(robot: dict, pose: dict) -> None:
 
 
 def check_amount(value: float) -> None:
-    """A tolerance, a payload or a number of samples: finite, and zero or more."""
-    # The same upper bound as in validate.finite. NaN fails it too, being neither above nor
-    # below anything.
-    if not 0 <= value <= sys.float_info.max:
+    """A tolerance, a payload or a number of samples: finite, zero or more, and not too large to
+    work with (ADR-0040)."""
+    if not (validate.finite(value) and value >= 0):
         raise ValueError(f"must be a finite number, zero or more, got {value}")
+    if value > validate.LARGEST:
+        raise ValueError(f"must be at most {validate.LARGEST:g}, got {value:g}")
 
 
 # ----------------------------------------------------------------------------- cli

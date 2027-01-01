@@ -1912,7 +1912,7 @@ The two lists of the server did worse. The examples come from trial records that
 ## ADR-0039 - A placeholder is no value in the Rust binding, and a joint that never moves is held to its stops
 
 **Date:** 2027-01-01
-**Status:** accepted (carries ADR-0028 into the Rust binding; decides what ADR-0029 and ADR-0038 leave open)
+**Status:** accepted (carries ADR-0028 into the Rust binding; decides what ADR-0029 and ADR-0038 leave open. Since ADR-0040 a travel limit keeps its row in the binding, without its ends)
 
 **Context.** Five small things looked in order and were not. Apart from the first, the examples come from trial records that describe no hardware.
 
@@ -1940,7 +1940,45 @@ The two lists of the server did worse. The examples come from trial records that
 
 **What this does not settle.**
 
-- A size of a made part that names no source at all. `validate.py` refuses such a record, and the generator still writes the size into the binding.
-- `describe_robot` and `bill_of_parts` show what a record holds. They do not say that a joint in it stands past its stop.
+- A size of a made part that names no source at all. `validate.py` refuses such a record, and the generator still writes the size into the binding. Since ADR-0040 it is `None` there.
+- `describe_robot` and `bill_of_parts` show what a record holds. They do not say that a joint in it stands past its stop. Since ADR-0040 both do, in a warning.
 
 **Consequences.** No joint in `data/` follows another one, so no answer about the robot there changes. In the Rust binding the sizes of its three parts are `None` now, and so are the place, the axis and the gear ratio of its two joints, until a source takes the place of the placeholder. `Joint::origin`, `Mimic::multiplier` and `Mimic::offset` are an `Option` now, and code that reads them has to be changed. Oh-Ben-Claw reads the joint limits from the crate today, and none of these.
+
+## ADR-0040 - A number too large to work with is refused, and what nobody checked is named joint by joint
+
+**Date:** 2027-01-01
+**Status:** accepted (settles the two points that ADR-0039 leaves open, and changes it in one: a travel limit on a placeholder keeps its row in the Rust binding; carries ADR-0012 into the check and the binding, joint by joint)
+
+**Context.** Five small things looked in order and were not, or ended in an error of the program. The examples come from trial records that describe no hardware.
+
+- Over MCP, `true` as a payload weighed one gram. It is read as 1, as it was for an angle before ADR-0039.
+- A cable that crosses two joints and has a `travel_limit` for one of them counted as checked in the Rust binding and in the report of `validate.py`. So did one with `permits_full_travel: false` and no limit: it stops its joints somewhere, and nobody has said where. `reach` and `hold` named those joints all along.
+- The size of a made part that names no source stood in the binding, although `validate.py` refuses such a record.
+- `describe_robot` and `bill_of_parts` said nothing of a joint that never moves and stands past its stop. Yet no question about where that robot stands gets an answer.
+- A position or an axis with a number of 301 digits ended `reach` in an error of the program, which names no number of the record. So did two joints in a row that each follow by a factor of that size.
+
+**Decision, for amounts.** `true` and `false` are no amounts. `tolerance_mm`, `payload_g`, `samples` and `seed` refuse them, and the text says what came in. `"5"` and `20000.0` are still taken, because whoever sends them means that number.
+
+**Decision, for large numbers.** No number in a record or in a question may be above 1e75 or below -1e75, and the text names the place. An answer multiplies up to four such numbers with each other, and the largest float is about 1.8e308. This is a limit of the arithmetic and says nothing about hardware. Joints that follow each other are held to it as a row: from the first one to the last, the factor is 0 or between 1e-75 and 1e75 in size, and the offset is at most 1e75 in size. URDF gives metres, so the limit is 1e72 there.
+
+**Decision, for cables.** Each joint counts on its own. A limit for one says nothing about the next one that the cable crosses, and `false` without a limit is as open as `null`. A limit in the unit of the other kind of joint says nothing either, such as millimetres for a joint that turns (ADR-0032). A joint that never moves needs none (ADR-0029). `validate.py` and the binding now name the joints that `reach` and `hold` name. Where a limit rests on a placeholder or is in the wrong unit, the check says that about the limit, as it did before. In the binding, `CableRun::unchecked_joints`, `Harness::unchecked_joints` and `Robot::never_moves` are new, and `Harness::unchecked_runs` goes by them.
+
+**Decision, for a travel limit that rests on a placeholder.** Its row stays in the binding, and its ends are `None`. ADR-0039 left the row out. Which joint a cable may stop is a name, and nobody has to measure it. Without the row, a joint that only this limit names would be missing from what nobody has checked.
+
+**Decision, for sizes.** The binding has the size of a made part only where that part names a source. What it is made of is a name and stays.
+
+**Decision, for the description and the list of parts.** Both come with a warning that names the joint, where it stands, and what stops it. The record is shown as its file has it, and the parts are right, so neither is refused. The list as an OpenBuildCore project has no place for a warning, so `manifest.py` prints it beside the project, on the error output.
+
+**Rejected: catch the error of the program where it arises.** It says that a number is too large, and not which one.
+
+**Rejected: strict types for the amounts.** They would refuse `"5"` and `20000.0` too.
+
+**Rejected: refuse the list of parts for such a robot.** Its parts are the same once the joint is corrected.
+
+**What this does not settle.**
+
+- An option that is given twice on a command line. The last one counts (ADR-0038).
+- A fault between two records. The binding is made from each record by itself, so a travel limit in millimetres for a joint that turns stops `validate.py` and not `emit_rust.py`. CI runs both.
+
+**Consequences.** `data/` has no harness and no number near that size, so no answer about the robot there changes, and neither does a number in the binding. Oh-Ben-Claw reads `unchecked_runs` from the crate today. Its name and its type stay, and it can name more cables than before. A row of `travel_limit` may have no ends.

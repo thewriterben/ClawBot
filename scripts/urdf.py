@@ -66,6 +66,9 @@ from xml.dom import minidom
 
 ROOT = Path(__file__).resolve().parent.parent
 MM_PER_M = 1000.0
+# The largest number that an import takes: in millimetres or grams it is the largest that a record
+# may have (ADR-0040).
+MOST = validate.LARGEST / MM_PER_M
 # The parts of a record that an export reads (ADR-0034).
 WRITTEN = ("robot_id", "base_link", "links", "joints", "tool", "source")
 
@@ -103,8 +106,9 @@ def shape_faults(robot: dict) -> list[str]:
 
 def says_something(name: str, value: float) -> bool:
     """Whether a number of a <limit> is one. An effort or a velocity has to be above 0: a 0 is
-    what the format's own schema puts where nobody gave one (ADR-0035)."""
-    return math.isfinite(value) and (value > 0 or name in ("lower", "upper"))
+    what the format's own schema puts where nobody gave one (ADR-0035). One that is too large to
+    work with says as little as an infinite one (ADR-0040)."""
+    return abs(value) <= MOST and (value > 0 or name in ("lower", "upper"))
 
 
 def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
@@ -136,6 +140,11 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             unreadable.append(f'{part}: <{element.tag} {field}="{text}"> has to be '
                               f'{"a finite number" if count == 1 else "three finite numbers"}')
             return [math.nan] * count       # nobody gets these: the import stops further down
+        if finite and max(map(abs, found)) > MOST:
+            unreadable.append(f'{part}: <{element.tag} {field}="{text}"> has to be '
+                              f'{"a number" if count == 1 else "three numbers, each"} between '
+                              f'{-MOST:g} and {MOST:g} (ADR-0040)')
+            return [math.nan] * count
         return found
 
     def one(element, tag: str, part: str):
@@ -267,8 +276,9 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
                 said = " ".join(f'{name}="{given[name]}"' for name in unknown)
                 notes.append(
                     f"joint '{jid}': <limit> has {said}: imported as UNKNOWN. Each has to be a "
-                    f"finite number, and an effort or a velocity one above 0: a 0 is what the "
-                    f"format's own schema puts where nobody gave one (ADR-0035)")
+                    f"finite number of at most {MOST:g}, and an effort or a velocity one above 0: "
+                    f"a 0 is what the format's own schema puts where nobody gave one (ADR-0035, "
+                    f"ADR-0040)")
             bounds = {own[name]: value[name] * in_record(jtype, name)
                       for name in given if name not in unknown}
             joint["limits"] = dict(

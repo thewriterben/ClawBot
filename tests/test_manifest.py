@@ -439,6 +439,24 @@ def test_the_plain_list_says_which_size_is_still_a_placeholder():
             assert named in warning and "not printable" in warning
 
 
+def test_the_list_says_that_a_joint_stands_past_its_stop():
+    """The parts are right all the same, so there is a list, and no question about where this
+    robot stands has an answer. An OpenBuildCore project has no place for it (ADR-0040)."""
+    robot = declared("none")
+    before = manifest.build_manifest(robot, None, None)
+    robot["joints"][2]["mimic"] = {"joint": "shoulder", "multiplier": 0, "offset": 2}
+    words = "joint 'wrist-pitch' follows joint 'shoulder' and never moves: it stands at 2 rad"
+    listed = manifest.build_manifest(robot, None, None)
+    assert f"Note: {words}" in " ".join(manifest.render(listed, robot).split())
+    assert manifest.as_project(robot, listed) == manifest.as_project(robot, before)
+    [warning] = listed.pop("warnings")
+    assert listed == before and words in warning and "the parts are right all the same" in warning
+    # Beside the other warning, and not in its place.
+    robot["links"][0]["source"] = {"citation": "TODO(source): measure it"}
+    placeholder, warning = manifest.build_manifest(robot, None, None)["warnings"]
+    assert "link 'base'" in placeholder and words in warning
+
+
 # --------------------------------------------------- whose assembly and whose harness
 
 def test_a_record_of_another_robot_is_refused_and_both_robots_are_named():

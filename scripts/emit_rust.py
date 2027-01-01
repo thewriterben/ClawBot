@@ -427,6 +427,27 @@ impl Robot {
         self.joints.iter().find(|j| j.id == id)
     }
 
+    /// Whether this joint stands still whatever is set: it is fixed, it follows
+    /// another one with multiplier 0, or it follows one that stands still (ADR-0029).
+    /// `false` for a joint that this robot does not have, and for one whose mimic has
+    /// only a placeholder for a source.
+    pub fn never_moves(&self, joint_id: &str) -> bool {
+        let mut at = self.joint(joint_id);
+        // As many steps as there are joints: a loop of followers ends here.
+        for _ in self.joints {
+            let Some(joint) = at else { return false };
+            if joint.kind == JointType::Fixed {
+                return true;
+            }
+            match joint.mimic {
+                Some(Mimic { multiplier: Some(times), .. }) if times == 0.0 => return true,
+                Some(Mimic { joint: lead, multiplier: Some(_), .. }) => at = self.joint(lead),
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub fn link(&self, id: &str) -> Option<&'static Link> {
         self.links.iter().find(|l| l.id == id)
     }
@@ -648,9 +669,49 @@ pub struct CableRun {
     /// load-bearing here: the compiler will not let a caller collapse the unknown
     /// case into the false case without writing it down.
     pub permits_full_travel: Option<bool>,
-    /// Where the harness binds tighter than the joint. Only ever a limit somebody
-    /// established, with a method.
+    /// Where the harness binds tighter than the joint. An end is `None` where nobody
+    /// has said, or only a placeholder has: `unchecked_joints` names that joint.
     pub travel_limit: &'static [HarnessTravelLimit],
+}
+
+impl CableRun {
+    /// The joints that this run may stop without anybody having said where. Each
+    /// joint counts on its own: a limit for one says nothing about the others, and
+    /// "not all the way" without a limit is as open as no word at all (ADR-0012,
+    /// ADR-0040).
+    ///
+    /// `robot` is the one that the run belongs to: a joint of it that never moves is
+    /// not among them. With `None`, every joint counts as one that moves.
+    pub fn unchecked_joints<'a>(
+        &'a self,
+        robot: Option<&'a Robot>,
+    ) -> impl Iterator<Item = &'static str> + 'a {
+        let beside = self
+            .travel_limit
+            .iter()
+            .map(|l| l.joint_id)
+            .filter(move |id| !self.crosses.contains(id));
+        self.crosses.iter().copied().chain(beside).filter(move |id| {
+            let mut limits = self.travel_limit.iter().filter(|l| l.joint_id == *id).peekable();
+            let open = if limits.peek().is_none() {
+                self.permits_full_travel != Some(true)
+            } else {
+                // An end that nobody gave. One in the unit of the other kind of joint says
+                // nothing about this one (ADR-0032); without the robot, either unit counts.
+                let kind = robot.and_then(|r| r.joint(id)).map(|j| j.kind);
+                limits.any(|l| {
+                    let turned = l.lower.is_some() && l.upper.is_some();
+                    let slid = l.lower_mm.is_some() && l.upper_mm.is_some();
+                    !match kind {
+                        None => turned || slid,
+                        Some(JointType::Prismatic) => slid,
+                        Some(_) => turned,
+                    }
+                })
+            };
+            open && !robot.is_some_and(|r| r.never_moves(id))
+        })
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -694,15 +755,27 @@ impl Harness {
         self.channels.iter().find(|c| c.joint_id == joint_id)
     }
 
+    /// Each cable run with a joint that it may stop without anybody having said
+    /// where, once for every such joint. The command line and the MCP server name the
+    /// same ones in their answers (ADR-0040).
+    pub fn unchecked_joints(
+        &self,
+    ) -> impl Iterator<Item = (&'static CableRun, &'static str)> + '_ {
+        let robot = robot(self.robot_id);
+        self.routing
+            .iter()
+            .flat_map(move |run| run.unchecked_joints(robot).map(move |id| (run, id)))
+    }
+
     /// Cable runs that cross a joint where nobody established what travel they
     /// permit. While this is non-empty, any reachability answer over this
-    /// mechanism **over-claims**, and must say so (ADR-0012).
+    /// mechanism **over-claims**, and must say so (ADR-0012). Which joint it is,
+    /// `unchecked_joints` says.
     pub fn unchecked_runs(&self) -> impl Iterator<Item = &'static CableRun> + '_ {
-        self.routing.iter().filter(|r| {
-            !r.crosses.is_empty()
-                && r.permits_full_travel.is_none()
-                && r.travel_limit.is_empty()
-        })
+        let robot = robot(self.robot_id);
+        self.routing
+            .iter()
+            .filter(move |run| run.unchecked_joints(robot).next().is_some())
     }
 }
 
@@ -804,7 +877,8 @@ def render_joint(joint: dict) -> str:
 def render_link(link: dict) -> str:
     make, said = link.get("make"), given(link)
     prov = link.get("provenance_ref") or {}
-    size = f"Some({render_vec3(make['size_mm'])})" if make and said else "None"
+    # The check refuses a size that names no source, so nobody stands for it here (ADR-0040).
+    size = f"Some({render_vec3(make['size_mm'])})" if make and said.get("source") else "None"
     at = validate.center_of_mass(said)
     centre = "None" if at is None else f"Some({render_vec3(at)})"
     return (
@@ -949,19 +1023,20 @@ def render_channel(ch: dict) -> str:
 
 def render_run(run: dict, harness: dict | None = None) -> str:
     """A run is never left out: one whose source is a placeholder crosses its joints all
-    the same, and counts as unchecked (ADR-0012)."""
+    the same, and counts as unchecked (ADR-0012). Nor is a limit: without its ends it still says
+    which joint the run may stop (ADR-0040)."""
     def mm(v):
         return "None" if v is None else f"Some(Millimetres({float(v)!r}_f64))"
     crosses = ", ".join(rs_str(j) for j in run.get("crosses") or [])
     limits = "".join(
         "                HarnessTravelLimit { "
         f"joint_id: {rs_str(t.get('joint_id', ''))}, "
-        f"lower: {rad_rs(t.get('lower_rad'))}, "
-        f"upper: {rad_rs(t.get('upper_rad'))}, "
-        f"lower_mm: {mm(t.get('lower_mm'))}, upper_mm: {mm(t.get('upper_mm'))}, "
+        f"lower: {rad_rs(ends.get('lower_rad'))}, "
+        f"upper: {rad_rs(ends.get('upper_rad'))}, "
+        f"lower_mm: {mm(ends.get('lower_mm'))}, upper_mm: {mm(ends.get('upper_mm'))}, "
         f"how_determined: {rs_str(t.get('how_determined', ''))} }},\n"
         for t in run.get("travel_limit") or []
-        if given(t, validate.sourced(run, harness or {})))
+        for ends in [given(t, validate.sourced(run, harness or {}))])
     permits = given(run, harness).get("permits_full_travel")
     return (
         "        CableRun {\n"

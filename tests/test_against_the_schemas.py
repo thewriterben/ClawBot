@@ -124,6 +124,27 @@ def test_a_number_that_json_does_not_have_is_refused_wherever_it_stands():
         "records/fixture.json joint 'j1': origin.xyz_mm.x is NaN; it has to be a finite number"]
 
 
+def test_a_number_too_large_to_work_with_is_refused_wherever_one_can_stand():
+    """An answer multiplies up to four of them, and no float holds the product of four that are
+    larger. Every question then ended in an error of the program (ADR-0040)."""
+    for kind in DIRECTORY:
+        record = whole_record(kind)
+        for odd in (10**300, 1e76, -1e76):
+            assert all(beyond(kind, record, list(replaced(record, odd)))), (kind, odd)
+        for most in (1e75, -1e75):
+            said = set().union(*beyond(kind, record, list(replaced(record, most))))
+            assert said and not [line for line in said if "ADR-0040" in line], (kind, most)
+    doc = robot()
+    doc["joints"][0]["origin"] = {"xyz_mm": {"x": 1e76, "y": 0, "z": 0}}
+    assert run("robot", doc).failures == [
+        "records/fixture.json joint 'j1': origin.xyz_mm.x is 1e+76; it has to be a number between "
+        "-1e+75 and 1e+75: nothing can be worked out with a larger one (ADR-0040)"]
+    # Said once, also where the schema gives the type of the number by a reference.
+    motor = whole_record("actuator")
+    motor["gearbox"]["spread_pct"] = 1e76
+    assert sum("gearbox.spread_pct is" in line for line in run("actuator", motor).failures) == 1
+
+
 def test_false_is_no_zero():
     """For Python the two are equal."""
     assert refuses(run("robot", robot(schema_version=False)),

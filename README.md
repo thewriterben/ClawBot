@@ -2,7 +2,7 @@
 
 Describe a robot once — links, joints, actuators, and where every number came from. Then ask what it can actually reach, and what it can actually hold there.
 
-**Status:** pre-alpha. Four schemas, thirty-nine ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **600 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
+**Status:** pre-alpha. Four schemas, forty ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **610 Python tests and 42 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
 
 ```
 python scripts/validate.py                     # departures from the schema, uncited claims, non-trees
@@ -103,11 +103,12 @@ it is. A link or a tool with a `mass_g` above zero gives its `center_of_mass_mm`
 it the answer is `incomplete`. The payload counts at the tool point. When one motor moves several
 joints, because one follows another through a gear or a rod (`mimic`), that motor carries the
 loads of them all (ADR-0031). A joint that follows with a `multiplier` of 0 never moves. Where it
-stands past its own stop, no pose helps, and every answer is `incomplete` (ADR-0039).
+stands past its own stop, no pose helps, and every answer is `incomplete` (ADR-0039). The parts
+list, and the description of the robot over MCP, have a warning about it (ADR-0040).
 
 Every record needs a `source.citation`, the same gate the reference registry uses. A joint limit is a physical claim about hardware. `TODO(source)` marks a value that nobody has looked up yet: no derived answer uses it, and one that needed it says so (ADR-0028).
 
-`validate.py` holds every record against its schema. The scripts that answer ask the same about the parts they read, so a fault there gives `incomplete` and the name of the fault, not a number. The URDF export writes no file then (ADR-0034). No list of parts and no Rust binding is made from a record with a fault in what they read, and a name that two files hold gets no answer at all (ADR-0036). A field that a file gives twice is a fault for every answer from that record: a JSON reader keeps only the last value, so the first one would be lost without a word (ADR-0038).
+`validate.py` holds every record against its schema. The scripts that answer ask the same about the parts they read, so a fault there gives `incomplete` and the name of the fault, not a number. The URDF export writes no file then (ADR-0034). No list of parts and no Rust binding is made from a record with a fault in what they read, and a name that two files hold gets no answer at all (ADR-0036). A field that a file gives twice is a fault for every answer from that record: a JSON reader keeps only the last value, so the first one would be lost without a word (ADR-0038). No number in a record or in a question may be above 1e75 or below -1e75, because nothing can be worked out with a larger one: that is a limit of the arithmetic, and the fault names the place (ADR-0040).
 
 ## The rules with teeth
 
@@ -119,7 +120,7 @@ Both are the same discipline OpenBuildCore applied to print time: *if nobody mea
 
 A third rule joined them once the computation existed. **A sampled workspace only ever proves the positive** (ADR-0013). "Reachable" is a claim, and carries the pose that got there. "Not reachable" is never returned — the verdict says `no-sample-reached-it` and names how many samples were drawn, because a sampled set is inner-bounded and its silence is not evidence.
 
-And a fourth, from the wiring: **a cable that crosses a joint is a joint limit** (ADR-0012). `permits_full_travel: null` means nobody checked, never that it is fine, and a reachability answer over an unchecked harness says so in the value. Where somebody measured how far a cable lets its joint go, `reach` goes no further, and it names the cable if that cut the search short. A pose past any stop, a cable's or the joint's own, is refused with the joint and what stops it (ADR-0029).
+And a fourth, from the wiring: **a cable that crosses a joint is a joint limit** (ADR-0012). `permits_full_travel: null` means nobody checked, never that it is fine, and a reachability answer over an unchecked harness says so in the value. Each joint counts on its own: a limit for one says nothing about the next one that the cable crosses (ADR-0040). Where somebody measured how far a cable lets its joint go, `reach` goes no further, and it names the cable if that cut the search short. A pose past any stop, a cable's or the joint's own, is refused with the joint and what stops it (ADR-0029).
 
 The fifth only appeared when the first two were composed. **ClawBot cannot tell you a robot *can* do something** (ADR-0015). Sampled reach is sound positive and unsound negative; static capacity is sound *negative* and unsound positive. Put them together and there is no combination that yields a provable yes — so `affordance.py` answers `cannot` (a real claim: an upper bound was exceeded, and real capacity is lower still), `within-static-bound` (the closest thing to yes, and not a guarantee), `unproven`, or `incomplete`. There is deliberately no affordance score: a float in [0,1] is a frequency estimate, no trials were run, and SayCan-style consumers *multiply* affordances — so a fabricated one would propagate into a product and vanish. Rank on the margin, which has units.
 
@@ -143,6 +144,7 @@ ADR, all of which are advice. In the binding they are compile errors (ADR-0017):
 - Unknown stays `Option`, and there is deliberately no `limits_or_default()`. Rust makes you
   confront the `None`, which is inherited invariant #3 moved out of a document. A number that
   rests on a placeholder is unknown as well: it is `None`, or its row is left out (ADR-0039).
+  So is the size of a made part that names no source (ADR-0040).
 - `CableRun::permits_full_travel` is `Option<bool>`, so the compiler will not let a caller
   collapse *nobody checked* into *does not permit* without writing the match arm (ADR-0012).
 
@@ -151,7 +153,8 @@ facts no amount of modelling recovers: which way the actuator was installed (`in
 angle it is commanded to when the joint is at zero (`zero_offset`, ADR-0030).
 `Channel::actuator_angle` applies both and **returns radians**, so the degrees conversion stays at
 the consumer's own edge and the whole seam is one legible line:
-`Degrees::from(channel.actuator_angle(target))` (ADR-0020).
+`Degrees::from(channel.actuator_angle(target))` (ADR-0020). `Harness::unchecked_joints` names each
+cable together with a joint that it may stop without anybody having said where (ADR-0040).
 
 Assemblies are deliberately *not* emitted — a DAG of bench steps is for a person, and no runtime
 reads it.

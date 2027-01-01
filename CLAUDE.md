@@ -60,6 +60,9 @@ These are decided. If a change would introduce one, it needs a superseding ADR, 
 | A placeholder as a number in the Rust binding | It stood there like a measured one, and `Option` is there to say what nobody knows; it is `None`, or its row is left out | ADR-0039 |
 | Blaming a pose for a joint that never moves | It stands past its stop in every pose; the record is at fault, so the joint, its place and the stop are named and every answer is `incomplete` | ADR-0039 |
 | Taking the first of two equal elements in a URDF file | Nothing says which one counts; the import names the element and stops | ADR-0039 |
+| Calling a cable checked because one of its joints has a limit | That limit says nothing about the next joint it crosses; each one counts on its own, in the check and the binding as in `reach` | ADR-0040 |
+| Working with a number beyond 1e75 | The product of four such numbers no longer fits a float, and the answer was an error of the program that named no number of the record | ADR-0040 |
+| `true` as an amount | It is read as 1, so a payload that nobody stated would weigh one gram | ADR-0040 |
 | Computing over a `TODO(source)` placeholder | A placeholder is not an assumption a caveat can carry: there are no conditions under which it is right | ADR-0028 |
 | Turning a gearbox ceiling into a capacity | 'Do not exceed X' and 'can sustain X' are different claims, and at 9.7:1 the ceiling sits above the motor's own stall torque | ADR-0027 |
 | Storing a range whose ends the vendor never explained | `torqueRange` asserts unit-to-unit variation; a source that says nothing has not claimed that, and absent means UNKNOWN | ADR-0026 |
@@ -97,10 +100,10 @@ Say so, and say which input is missing. "Incomplete: joint `shoulder_pitch` has 
 
 ## Status
 
-Pre-alpha. Four schemas (`robot`, `actuator`, `assembly`, `harness`), thirty-nine ADRs, seven stdlib
+Pre-alpha. Four schemas (`robot`, `actuator`, `assembly`, `harness`), forty ADRs, seven stdlib
 scripts (`validate`, `kinematics`, `affordance`, `manifest`, `urdf`, `emit_rust`,
 `check_claims`), an MCP
-surface and a zero-dependency Rust binding. 600 Python tests, 38 Rust tests, all run by CI. `data/` holds three
+surface and a zero-dependency Rust binding. 610 Python tests, 42 Rust tests, all run by CI. `data/` holds three
 actuator records and one robot record — a two-DOF pan-tilt, written BEFORE the build so
 `validate.py` is the checklist rather than the audit. Its structure and actuator wiring are real;
 every dimension is a `TODO(source)` placeholder and both joints have `limits: null`, so `reach`,
