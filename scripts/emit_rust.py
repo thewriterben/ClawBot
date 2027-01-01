@@ -61,8 +61,7 @@ def load(directory: str, key: str) -> list[dict]:
     kind = key.removesuffix("_id")
     found, nameless = validate.named(ROOT / "data" / directory, key)
     unusable = nameless + [(one.file, one.why) for one in validate.doubled(found, key)]
-    unusable += [(file, ": ".join(filter(None, (fault.entry, fault.words))))
-                 for file, record in found for fault in
+    unusable += [(file, str(fault)) for file, record in found for fault in
                  validate.faults(record, kind, tuple(validate.schema_of(kind)["properties"]))[0]]
     if unusable:
         raise SystemExit("\n".join([f"no binding can be made from data/{directory}/:",

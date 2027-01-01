@@ -67,6 +67,13 @@ def ask(robot: dict, script: str, *args: str, **others: dict) -> subprocess.Comp
                     for directory, record in {"robots": robot, **others}.items()}, script, *args)
 
 
+def given_twice(record: dict, field: str, first) -> str:
+    """The text of this record, with this value of `field` in front of the first one it has."""
+    text = json.dumps(record)
+    assert f'"{field}": ' in text, field
+    return text.replace(f'"{field}": ', f'"{field}": {json.dumps(first)}, "{field}": ', 1)
+
+
 def refused(answer: subprocess.CompletedProcess, reason: str) -> bool:
     """The reason in one line, a failing exit code, and nothing that reads as an answer."""
     return (answer.returncode == 1 and not answer.stdout
@@ -87,6 +94,8 @@ def test_a_pose_this_robot_cannot_be_put_in_is_refused():
                 ("j1=0.5,j9=1", "--pose names joint 'j9', which robot 't' does not have"),
                 ("j1=nan", "--pose must map joint_id to a finite number, got NaN for 'j1'"),
                 ("j1", "--pose is not numbers in the form j1=0.5,j2=-0.2: 'j1'"),
+                ("j1=0.5, j1=0.7", "--pose: j1 is given more than once, first as 0.5 and last "
+                                   "as 0.7"),
                 ("j1=2", "--pose puts joint 'j1' at 2 rad, and the limit of joint 'j1' "
                          "stops it at 1.570796 rad")):
             answer = ask(arm(), "kinematics.py", command, "t", f"--pose={pose}")

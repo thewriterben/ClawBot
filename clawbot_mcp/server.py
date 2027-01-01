@@ -30,7 +30,6 @@ Requires:  pip install -r clawbot_mcp/requirements.txt
 from __future__ import annotations
 
 import contextlib
-import json
 import sys
 from pathlib import Path
 
@@ -94,7 +93,7 @@ def _read(directory: str, key: str, parts: tuple) -> list:
     out = []
     for file, record in found:
         fault = validate_lib.first_fault(record, key.removesuffix("_id"), parts)
-        out.append((record, fault and ": ".join(filter(None, (file, fault.entry, fault.words)))))
+        out.append((record, fault and f"{file}: {fault}"))
     return out
 
 
@@ -108,11 +107,14 @@ def _robot(robot_id: str) -> dict:
 
 def _pose(robot: dict, pose_json: str) -> dict:
     try:
-        pose = json.loads(pose_json or "{}")    # an empty pose is a pose: all joints at zero
-    except ValueError as exc:       # not JSON, or an integer longer than Python reads
+        # An empty pose is a pose: all joints at zero.
+        pose, twice = validate_lib.parsed(pose_json or "{}")
+    except (ValueError, RecursionError) as exc:     # also an integer longer than Python reads
         raise ToolError(f"pose_json cannot be read as JSON: {exc}") from exc
     if not isinstance(pose, dict):
-        raise ToolError(f"pose_json must map joint_id to a number, got {json.dumps(pose)}")
+        raise ToolError(f"pose_json must map joint_id to a number, got {validate_lib.shown(pose)}")
+    if twice:
+        raise ToolError(f"pose_json: {twice[0]}")
     try:
         kin.check_pose(robot, pose)
     except ValueError as exc:
@@ -148,9 +150,10 @@ def _named(directory: str, entry_id: str, key: str) -> dict | None:
 
 @server.tool()
 def list_robots() -> list:
-    """Every robot record, summarised: id, kind, link and joint counts, and —
-    importantly — which joints have no limits, because those make every
-    derivation over this robot answer incomplete (ADR-0003). A record that is not
+    """Every robot record, summarised: id, kind, link and joint counts, which joints
+    have no limits, and — importantly — whether `reach` can answer over it. Where
+    `derivable` is false, `missing` and `detail` are what `reach` answers (ADR-0038);
+    `hold` needs masses, torques and a supply voltage besides. A record that is not
     what its schema says has only its id and its `fault` here (ADR-0037)."""
     out = []
     for robot, fault in _read("robots", "robot_id", kin.READS["robot"]):
@@ -159,6 +162,7 @@ def list_robots() -> list:
             continue
         unlimited = [j["joint_id"] for j in robot.get("joints", [])
                      if j.get("type") in ("revolute", "prismatic") and not j.get("limits")]
+        lacking = kin.lacking_for_reach(robot)
         out.append({
             "robot_id": robot.get("robot_id"),
             "kind": robot.get("kind"),
@@ -168,7 +172,8 @@ def list_robots() -> list:
             "links": len(robot.get("links", [])),
             "joints": len(robot.get("joints", [])),
             "joints_without_limits": unlimited,
-            "derivable": not unlimited,
+            "derivable": lacking is None,
+            **({"missing": lacking.missing, "detail": lacking.detail} if lacking else {}),
         })
     return out
 
@@ -177,8 +182,10 @@ def list_robots() -> list:
 def list_actuators() -> list:
     """Every actuator record. `capacity_derivable` is the field that matters:
     most datasheets publish stall torque and no continuous rating, and only the
-    continuous figure may feed a capacity derivation (ADR-0004). A record that is not
-    what its schema says has only its id and its `fault` here (ADR-0037)."""
+    continuous figure may feed a capacity derivation (ADR-0004), once it has a source:
+    a rating that cites `TODO(source)` is listed by its voltage and is none (ADR-0028).
+    A record that is not what its schema says has only its id and its `fault` here
+    (ADR-0037)."""
     out = []
     for act, fault in _read("actuators", "actuator_id",
                             ("stall_torque_nm", *kin.READS["actuator"])):
@@ -194,7 +201,9 @@ def list_actuators() -> list:
             "type": act.get("type"),
             "stall_torque_volts": [r.get("at_volts") for r in stall],
             "continuous_torque_volts": [r.get("at_volts") for r in cont],
-            "capacity_derivable": bool(cont),
+            "capacity_derivable": any(
+                not validate_lib.cites_placeholder(validate_lib.sourced(r, act)["source"])
+                for r in cont),
             "note": act.get("note"),
         })
     return out

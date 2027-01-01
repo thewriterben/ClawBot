@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import kinematics as kin  # noqa: E402
-from test_command_line import ASKED, arm, ask  # noqa: E402
+from test_command_line import ASKED, arm, ask, given_twice  # noqa: E402
 from test_kinematics import SRC, close, planar_arm, single_joint  # noqa: E402
 from test_what_an_answer_uses import asked, hold  # noqa: E402
 
@@ -113,10 +113,13 @@ FAULTS = {
 
 @pytest.mark.parametrize("change, missing, words", FAULTS.values(), ids=FAULTS)
 def test_a_faulty_robot_record_gets_no_answer(put, change, missing, words):
+    """And a list that asks what `reach` lacks over it is told the same (ADR-0038)."""
     robot = whole()
-    assert verdicts(robot) == ANSWERED
+    assert verdicts(robot) == ANSWERED and kin.lacking_for_reach(robot) is None
     change(robot)
     no_answer(robot, missing, words)
+    lacking = kin.lacking_for_reach(robot)
+    assert lacking.missing == missing and words in lacking.detail, lacking
 
 
 def test_a_part_that_no_answer_reads_stops_none(put):
@@ -148,7 +151,7 @@ def test_a_pose_is_not_judged_by_a_faulty_record(put):
 
 @pytest.mark.parametrize("content", [
     "", '{"robot_id": "planar"', "[]", '[{"robot_id": "planar"}]', "null", "5", "{}",
-    '{"robot_id": 7}'])
+    '{"robot_id": 7}', '{"robot_id": "planar", "robot_id": "another"}'])
 def test_a_harness_file_that_does_not_say_whose_it_is(put, content):
     """A robot may have several. So this can be one more, with a cable that stops a joint."""
     put("harnesses/loom.json", content)
@@ -158,7 +161,7 @@ def test_a_harness_file_that_does_not_say_whose_it_is(put, content):
 @pytest.mark.parametrize("field, value, words", [
     ("routing", 5, "routing is 5"),
     ("routing", [5], "routing[0] is 5"),
-    ("routing", [{"run_id": "wrist"}], "missing required field 'crosses'"),
+    ("routing", [{"run_id": "wrist"}], "run 'wrist': missing required field 'crosses'"),
     ("routing", [{"run_id": "wrist", "crosses": ["j1"], "travel": 5}], "unknown field 'travel'"),
     ("channels", 5, "channels is 5"),
     ("power", {"supply_volts": "12"}, 'power.supply_volts is "12"'),
@@ -191,7 +194,8 @@ def test_a_motor_that_a_readable_file_describes_is_found(put):
         assert all(word in f"{answer['missing']}: {answer['detail']}" for word in words), answer
 
     says("actuator 'servo' is not in data/actuators/")
-    for content in "[]", "{", '{"actuator_id": 7}':
+    for content in ("[]", "{", '{"actuator_id": 7}',
+                    '{"actuator_id": "servo", "actuator_id": "motor"}'):
         put("actuators/a.json", content)
         says("actuator record a.json: ", "may be the one of actuator 'servo'")
     put("actuators/b.json", servo)
@@ -204,6 +208,56 @@ def test_a_motor_that_a_readable_file_describes_is_found(put):
     says("actuator record b.json: ", "its source has no citation")
     put("actuators/b.json", {**servo, "gearbox": 5})
     says("actuator record b.json: gearbox is 5")
+    put("actuators/b.json", given_twice(servo, "value", .5))
+    says("actuator record b.json: continuous_torque_nm[0].value is given more than once, first as "
+         "0.5 and last as 2")
+
+
+def test_a_cable_run_in_a_list_that_is_given_twice(put):
+    """The second list is empty, so the cable that stops the joint was nowhere to be seen."""
+    stops = [{"run_id": "wrist", "crosses": ["j1"], "permits_full_travel": False, "source": SRC}]
+    record = {"robot_id": "planar", "source": SRC, "routing": []}
+    put("harnesses/loom.json", given_twice(record, "routing", stops))
+    no_answer(whole(), "harness record loom.json", "routing is given more than once, first as [{")
+    put("harnesses/loom.json", given_twice({**record, "robot_id": "another"}, "routing", stops))
+    assert verdicts(whole()) == ANSWERED
+
+
+def test_a_robot_record_that_gives_a_field_twice_has_no_answer(put):
+    """Also where the answer does not read that field: which value is meant is not for the one who
+    asks to know, and nothing in the answer would say that there were two. Another robot's
+    record is not affected."""
+    put("robots/a.json", whole())
+    for field, first in ("note", "old"), ("upper_rad", 9), ("link_id", "rod"):
+        other = {"note": "new", **whole(), "robot_id": "other"}
+        put("robots/b.json", given_twice(other, field, first))
+        with pytest.raises(SystemExit) as refusal:
+            kin.load_robot("other")
+        assert str(refusal.value).startswith("b.json: "), refusal.value
+        assert f"{field} is given more than once, first as {json.dumps(first)} and last as " in str(
+            refusal.value)
+        assert verdicts(kin.load_robot("planar")) == ANSWERED
+
+
+def test_a_file_with_two_names_is_the_record_of_neither(put):
+    """Only the second was ever seen, and the first may be the one that is meant."""
+    put("robots/a.json", given_twice(whole(), "robot_id", "old"))
+    for name in "old", "planar":
+        with pytest.raises(SystemExit) as refusal:
+            kin.load_robot(name)
+        assert str(refusal.value).startswith(
+            'a.json: robot_id is given more than once, first as "old" and last as "planar"')
+        assert f"It may be the one of robot '{name}'" in str(refusal.value)
+    put("robots/b.json", whole())
+    assert verdicts(kin.load_robot("planar")) == ANSWERED
+    # A link with such a field in it takes nothing from the name of the file.
+    robot = whole()
+    robot["links"][0]["robot_id"] = "b"
+    put("robots/b.json", json.dumps(robot).replace('"robot_id": "b"',
+                                                   '"robot_id": "a", "robot_id": "b"'))
+    with pytest.raises(SystemExit) as refusal:
+        kin.load_robot("planar")
+    assert str(refusal.value).startswith("b.json: link 'base': robot_id is given more than once")
 
 
 @pytest.mark.parametrize("harness", [[], {"robot_id": "t", "source": SRC, "routing": 5}])

@@ -590,9 +590,24 @@ def shown(value) -> str:
 class Departure(NamedTuple):
     """One place where a value is not what its schema says (ADR-0034)."""
     entry: str          # the entry of a named list that it is in, like "joint 'j1'", or ""
-    keyword: str        # the schema's word for what is wrong
+    keyword: str        # the schema's word for what is wrong, or "twice"
     words: str          # and ours
     path: str           # the field, counted from that entry
+
+    def __str__(self) -> str:
+        return ": ".join(filter(None, (self.entry, self.words)))
+
+
+def entries(value: list, entry: str, path: str):
+    """Every item of a list with its place, as (item, entry, path). In a list whose entries have
+    a name, an item that has one is an entry of its own, and its fields count from there."""
+    word, name_field = NAMED.get(path, (None, None))
+    for i, item in enumerate(value):
+        name = item.get(name_field) if word and isinstance(item, dict) else None
+        if isinstance(name, str):
+            yield item, f"{word} '{name}'", ""
+        else:
+            yield item, entry, f"{path}[{i}]"
 
 
 def departures(value, rule: dict, schema: dict, entry: str = "", path: str = ""):
@@ -643,19 +658,70 @@ def departures(value, rule: dict, schema: dict, entry: str = "", path: str = "")
                                 f"unknown field '{at}'; the schema has {', '.join(fields)} there"
                                 f"{why('additionalProperties', at)}", at)
     elif isinstance(value, list) and "items" in rule:
-        word, name_field = NAMED.get(path, (None, None))
-        for i, inner in enumerate(value):
-            name = inner.get(name_field) if word and isinstance(inner, dict) else None
-            if isinstance(name, str):
-                yield from departures(inner, rule["items"], schema, f"{word} '{name}'")
-            else:
-                yield from departures(inner, rule["items"], schema, entry, f"{path}[{i}]")
+        for inner, *place in entries(value, entry, path):
+            yield from departures(inner, rule["items"], schema, *place)
 
 
-def record_in(path: Path) -> tuple[dict | None, str]:
+class Record(dict):
+    """A record as its file has it. Of a field that the file gives more than once the dictionary
+    has the last value only, and nothing in it shows that there was another: `twice` does."""
+
+    def __init__(self, fields: dict, twice: list[Departure]):
+        super().__init__(fields)
+        self.twice = twice
+
+
+def repeated(pairs) -> dict[str, list]:
+    """The fields that these (field, value) pairs give more than once, each with its values."""
+    given = {}
+    for field, value in pairs:
+        given.setdefault(field, []).append(value)
+    return {field: values for field, values in given.items() if len(values) > 1}
+
+
+def more_than_once(at: str, values: list) -> str:
+    return (f"{at} is given more than once, first as {shown(values[0])} and last as "
+            f"{shown(values[-1])}; it has to be given once, because only the last one would "
+            f"count (ADR-0038)")
+
+
+def objects_in(value, entry: str = "", path: str = ""):
+    """Every object in a record with its place, as (object, entry, path)."""
+    if isinstance(value, dict):
+        yield value, entry, path
+        for field, inner in value.items():
+            yield from objects_in(inner, entry, f"{path}.{field}" if path else field)
+    elif isinstance(value, list):
+        for inner, *place in entries(value, entry, path):
+            yield from objects_in(inner, *place)
+
+
+def parsed(text: str) -> tuple:
+    """What a JSON text says, and every field that an object in it gives more than once.
+
+    `json.loads` keeps the last value of such a field and drops the others without a word, so
+    nobody can see them later. An object that was dropped itself is not in the record: what is
+    told is the field that had it."""
+    repeats = {}        # by the id of an object: what it repeats, and itself, so the id stays its
+
+    def made(pairs: list) -> dict:
+        value = dict(pairs)
+        if len(value) < len(pairs):
+            repeats[id(value)] = repeated(pairs), value
+        return value
+
+    value, twice = json.loads(text, object_pairs_hook=made), []
+    for one, entry, path in objects_in(value) if repeats else ():
+        for field, values in repeats.get(id(one), ({}, None))[0].items():
+            at = f"{path}.{field}" if path else field
+            twice.append(Departure(entry, "twice", more_than_once(at, values), at))
+    return value, twice
+
+
+def record_in(path: Path) -> tuple[Record | None, str]:
     """The record in a file, or None and why there is none in it."""
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record, twice = parsed(path.read_text(encoding="utf-8"))
     except OSError as exc:
         return None, f"it cannot be opened: {exc.strerror}"
     except UnicodeDecodeError as exc:
@@ -666,16 +732,25 @@ def record_in(path: Path) -> tuple[dict | None, str]:
         return None, f"invalid JSON: {exc}"
     if not isinstance(record, dict):
         return None, f"the record is {shown(record)}; it has to be an object"
-    return record, ""
+    return Record(record, twice), ""
 
 
 class Unclear(Exception):
-    """Which file has the record of a name cannot be said, and why not (ADR-0036)."""
+    """Which file has the record of a name cannot be said, or which of two values that file
+    means, and why not (ADR-0036, ADR-0038)."""
 
     def __init__(self, file: str, why: str):
         super().__init__(f"{file}: {why}")
         self.file = file
         self.why = why
+
+
+def unnamed(record: Record, field: str) -> str:
+    """Why a record does not say which one it is, or nothing where it does."""
+    for one in record.twice:
+        if (one.entry, one.path) == ("", field):
+            return one.words
+    return "" if isinstance(record.get(field), str) else f"it has no {field} that is a name"
 
 
 def named(folder: Path, field: str) -> tuple[list, list]:
@@ -684,9 +759,9 @@ def named(folder: Path, field: str) -> tuple[list, list]:
     found, nameless = [], []
     for path in sorted(folder.glob("*.json")):
         record, why = record_in(path)
-        if record is not None and not isinstance(record.get(field), str):
-            record, why = None, f"it has no {field} that is a name"
-        if record is None:
+        if record is not None:
+            why = unnamed(record, field)
+        if why:
             nameless.append((path.name, why))
         else:
             found.append((path.name, record))
@@ -705,9 +780,9 @@ def doubled(found: list, field: str) -> list[Unclear]:
 def the_one(folder: Path, field: str, name: str) -> tuple[str, dict] | None:
     """(file, record) of the record with this name. None where every file has another one.
 
-    Raises `Unclear` where several files have it, and where none has it and one of them does not
-    say which record it is. A file like that is no reason to doubt a record that another file
-    has."""
+    Raises `Unclear` where several files have it, where its file gives a field more than once,
+    and where none has it and one of them does not say which record it is. A file like that is no
+    reason to doubt a record that another file has."""
     found, nameless = named(folder, field)
     found = [(file, record) for file, record in found if record[field] == name]
     for unclear in doubled(found, field):
@@ -716,6 +791,9 @@ def the_one(folder: Path, field: str, name: str) -> tuple[str, dict] | None:
         file, why = nameless[0]
         raise Unclear(file, f"{why}. It may be the one of {field.removesuffix('_id')} '{name}', "
                             f"which no other file describes (ADR-0034)")
+    for file, record in found:
+        if record.twice:
+            raise Unclear(file, str(record.twice[0]))
     return found[0] if found else None
 
 
@@ -729,9 +807,9 @@ def in_another_unit(robot: dict) -> set:
 
 def told(found, record: dict, wrong_units) -> tuple[list[Departure], bool]:
     """What to say of a record, and whether it has the shape of its schema: no field missing,
-    unknown or of the wrong type. What the values mean is the next question, and it takes a
-    record of that shape. A number out of range, or a name of another form, does not end the
-    check.
+    unknown, of the wrong type or given more than once. What the values mean is the next
+    question, and it takes a record of that shape. A number out of range, or a name of another
+    form, does not end the check.
 
     `wrong_units` gives the places, as (entry, path), of the numbers that the caller refuses for
     their unit: for those the range of a unit that they do not have is no second fault."""
@@ -748,7 +826,8 @@ def read(path: Path, kind: str, report: Report, wrong_units=lambda record: ()) -
     if record is None:
         report.fail(path.name, fault)
         return None
-    found, shaped = told(departures(record, schema_of(kind), schema_of(kind)), record, wrong_units)
+    found, shaped = told([*record.twice, *departures(record, schema_of(kind), schema_of(kind))],
+                         record, wrong_units)
     for one in found:
         report.fail(f"{path.name} {one.entry}" if one.entry else path.name, one.words)
     if not shaped:
@@ -764,12 +843,14 @@ def faults(record: dict, kind: str, parts: tuple) -> tuple[list[Departure], bool
     source, or one that says nothing (ADR-0034). With it, whether those parts have the schema's
     shape.
 
-    A number under another name than the schema's is one that somebody gave and no answer sees."""
+    A number under another name than the schema's is one that somebody gave and no answer sees.
+    So is the first value of a field that the file gives twice, and that counts in every part of
+    the record: the answer cannot show it (ADR-0038)."""
     schema = schema_of(kind)
     rule = {**schema, "required": [field for field in schema["required"] if field in parts]}
     given = {field: value for field, value in record.items()
              if field in parts or field not in schema["properties"]}
-    found, shaped = told(departures(given, rule, schema), given,
+    found, shaped = told([*getattr(record, "twice", ()), *departures(given, rule, schema)], given,
                          in_another_unit if kind == "robot" else lambda record: ())
     if shaped:
         found += [Departure(what, "source", "no source; a physical claim needs a citation", "")
