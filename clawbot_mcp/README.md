@@ -11,8 +11,8 @@ python -m clawbot_mcp.server
 
 | Tool | Answers |
 |---|---|
-| `list_robots` | what records exist, and which joints have no limits — those make every derivation answer incomplete |
-| `list_actuators` | what drives them, and `capacity_derivable`: whether a continuous torque rating exists at all |
+| `list_robots` | what records exist, and `derivable`: whether `reach` has an answer over one, or what it lacks for that |
+| `list_actuators` | what drives them, and `capacity_derivable`: whether there is a continuous torque rating with a source |
 | `describe_robot` | the record verbatim; nothing is resolved |
 | `forward_kinematics` | where every link and the tool sit at a pose |
 | `reach` | sampled reachability, with sample count and seed |
@@ -50,8 +50,8 @@ building on this surface, carry the caveats through.
 An input that cannot be used comes back as an error whose text says which one, and why: a
 `robot_id`, `assembly_id` or `harness_id` with no record; an assembly or a harness recorded for
 another robot; a `pose_json` that is not JSON, is not finite numbers, names a joint the robot does
-not have, or puts one where it cannot stand (ADR-0029); a `target_mm` that is not three finite
-numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero. It is
+not have, gives one twice (ADR-0038), or puts one where it cannot stand (ADR-0029); a `target_mm`
+that is not three finite numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero. It is
 raised as a `ToolError`, because from SDK 2.1 on an ordinary exception counts as a crash: the
 caller reads only which tool failed, and the rest is in the server's log.
 
@@ -65,7 +65,9 @@ with its id and its `fault`, and the others in full.
 
 A file that cannot be read leaves nothing to answer from, and neither do two files of one name.
 That is an error too. Its text names the file, what is wrong with it, and the folder of `data/`
-in which it is corrected, so that nobody looks for the mistake in the question (ADR-0037).
+in which it is corrected, so that nobody looks for the mistake in the question (ADR-0037). A file
+that gives a field twice gets the same text, with the field and both values: a JSON reader keeps
+only the last one, and nothing in an answer would show that there was another (ADR-0038).
 
 A verdict of `incomplete` or `refused` is an answer, not an error. A robot with several ends whose
 record does not say which one carries the tool gets `incomplete`, with `tool.attached_to` under

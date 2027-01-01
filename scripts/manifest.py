@@ -86,8 +86,7 @@ def record_faults(robot: dict, assembly: dict | None, harness: dict | None) -> l
 
     def shaped(name: str, kind: str, record: dict) -> bool:
         faults, whole = validate.faults(record, kind, READS[kind])
-        found.extend(f"{name}: {': '.join(filter(None, (fault.entry, fault.words)))}"
-                     for fault in faults)
+        found.extend(f"{name}: {fault}" for fault in faults)
         return whole
 
     if shaped("robot record", "robot", robot):

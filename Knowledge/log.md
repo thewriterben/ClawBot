@@ -1249,3 +1249,17 @@ else. Before, one such record could end the whole list in a crash.
 that `data/robots/` is empty, and [[clawcam]] said that there is no robot record. Both are
 corrected, and so are the README files in `data/robots/` and `data/actuators/`. `check_claims.py`
 reads those two now.
+
+## [2027-01-01] decision | A value that is lost while a file is read, and what a list calls derivable
+
+Source: the code, trial files that describe no hardware, RFC 8259, and the documentation of
+Python's `json`. -> ADR-0038
+
+**A field that is there twice is a fault.** Python's reader keeps the last value and says nothing
+of the first, so `validate.py` could not see that there were two. It looks at the pairs themselves
+now. No answer comes from such a record, and a pose that gives a joint twice is refused.
+
+**A list says `derivable` where there is an answer.** It looked at faults and at missing limits. A
+robot with a placeholder, or with several ends and no word about which one carries the tool, was
+`derivable` in the list and `incomplete` in `reach`. Both go through the same checks now, and the
+list says what is missing.

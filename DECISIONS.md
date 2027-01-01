@@ -1849,7 +1849,7 @@ The sources were read on 2026-12-30, the one of ROS-Industrial on 2026-12-31. No
 ## ADR-0037 - A file that leaves nothing to answer from is named to the caller
 
 **Date:** 2026-12-31
-**Status:** accepted (decides what ADR-0036 leaves open; replaces a rule of 2026-12-23 that stood only in a comment of the MCP server)
+**Status:** accepted (decides what ADR-0036 leaves open; replaces a rule of 2026-12-23 that stood only in a comment of the MCP server. ADR-0038 decides what this one leaves open)
 
 **Context.** From version 2.1 of the MCP SDK on, an exception that is no `ToolError` counts as a crash. The caller reads which tool failed, and the reason stays in the log of the server. So on 2026-12-23 every refusal of an input became a `ToolError`. A file that does not parse was left out of that on purpose: an error reads like a mistake of the caller, and here the caller made none.
 
@@ -1871,6 +1871,40 @@ The two lists of the server did worse. The examples come from trial records that
 
 **What this does not settle.**
 
-- `derivable` in the list of robots looks at faults and at missing limits. Where a joint has a placeholder, or where the robot has several ends and the record does not say which one carries the tool, it is still `true`, and `reach` answers `incomplete`.
+- `derivable` in the list of robots looks at faults and at missing limits. Where a joint has a placeholder, or where the robot has several ends and the record does not say which one carries the tool, it is still `true`, and `reach` answers `incomplete`. ADR-0038 decides it.
 
 **Consequences.** No answer about the records in `data/` changes, and neither does a list of them. A tool that comes later and reads a file needs a line in the table of `tests/test_mcp.py`, or a test fails.
+
+## ADR-0038 - A field that a file gives twice is a fault, and a list calls derivable what has an answer
+
+**Date:** 2027-01-01
+**Status:** accepted (decides what ADR-0037 leaves open; widens ADR-0034 to a value that is lost before the record is checked)
+
+**Context.** Two things looked in order and were not. The examples come from trial records that describe no hardware.
+
+- The names in a JSON object should be unique. Where they are not, readers differ in what they make of it ([source](https://www.rfc-editor.org/rfc/rfc8259#section-4)). Python's keeps the last value and passes over the others ([source](https://docs.python.org/3/library/json.html#repeated-names-within-an-object)). A joint with an upper limit of 0.5 rad, and of 1.57 rad a line below, turned to 1.57 rad in every answer, and `validate.py` called the record valid. A pose that gives one joint twice lost its first angle in the same way.
+- `list_robots` called a robot `derivable` that has a placeholder as the source of a joint, or several ends and no word about which one carries the tool. `reach` answered `incomplete` for both. `list_actuators` counted a continuous torque that cites `TODO(source)`, and `hold` uses no such figure (ADR-0028).
+
+**Decision, for a field that is given more than once.** That is a fault, also where the values are equal. `validate.py` names the file, the place, the first value and the last one. No command and no tool answers from that record until the file gives the field once.
+
+- It counts for the whole record, also where an answer does not read that field. Nothing in the answer could show that there were two values. A field that the schema does not know counts in the same way (ADR-0034).
+- It stops the answers that need this record, and no others. The cable file of another robot stops nothing, and neither does the file of a motor that this robot does not have.
+- A file that gives its own name twice does not say which record it is. ADR-0036 and ADR-0037 hold for it, as for a file without a name.
+- A pose that gives a joint twice is refused, and the text has both angles.
+
+**Decision, for what a list calls derivable.** `derivable` is true where `reach` has an answer and nowhere else, because both go through the same checks. Where it is false, the list has the `missing` and the `detail` that `reach` gives. `capacity_derivable` is true where at least one continuous torque has a source that is no placeholder. `continuous_torque_volts` still shows the voltage of every one of them.
+
+**Rejected: let the last value count, and warn.** The warning is there for whoever runs `validate.py`. Whoever asks how far an arm reaches gets a number, and no warning.
+
+**Rejected: refuse only the answers that read the field.** A file with a field twice may have been put together from two versions. Then its other fields are in doubt as well, and an answer from them would not say so.
+
+**Rejected: complete the list's own rule.** It looked at faults and at missing limits. Every new reason for `incomplete` would have to be written down in two places, and the second one is forgotten without anybody noticing. That is how this gap came about.
+
+**What this does not settle.**
+
+- The supply voltage. `hold` needs a torque at the voltage that the harness supplies (ADR-0014), and `capacity_derivable` does not ask about it.
+- An element that is there twice in a joint of a URDF file. The import takes the first one and does not say so.
+- An option that is given twice on a command line. The last one counts.
+- The arguments of a call to the MCP server. The SDK reads that JSON, and this code sees only what is left of it.
+
+**Consequences.** The files in `data/` give every field once, so no answer about them changes. The list now says what the one robot in it lacks. A test reads the JSON files of this repository, the schemas too, and fails where a field is there twice.

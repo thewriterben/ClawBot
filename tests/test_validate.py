@@ -26,6 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import validate  # noqa: E402
+from test_command_line import given_twice  # noqa: E402
 from test_malformed_records import whole_record  # noqa: E402
 
 SRC = {"citation": "test fixture"}
@@ -1059,7 +1060,7 @@ def check_folder(**directories):
             (Path(data) / directory).mkdir()
             for name, doc in docs.items():
                 (Path(data) / directory / f"{name}.json").write_text(
-                    json.dumps(doc), encoding="utf-8")
+                    doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
         validate.check_data(Path(data), report)
     return report
 
@@ -1150,6 +1151,27 @@ def test_two_files_that_hold_one_name_are_reported():
         assert refuses(check_folder(**files), words), kind
         del files[directory]["b"]
         assert not refuses(check_folder(**files), "each is the record of"), kind
+
+
+def test_a_field_that_a_file_gives_twice_is_reported():
+    """The last value was checked, and nothing said that there was another (ADR-0038)."""
+    for directory, record in (("robots", robot(robot_id="n")),
+                              ("actuators", whole_record("actuator")),
+                              ("assemblies", assembly()), ("harnesses", harness())):
+        files = {"robots": {"f": robot()}}
+        files[directory] = {**files.get(directory, {}), "n": record}
+        before = check_folder(**files).failures
+        files[directory]["n"] = given_twice(record, "schema_version", 7)
+        [fault] = set(check_folder(**files).failures) - set(before)
+        assert fault.startswith("n.json: schema_version is given more than once, first as 7 and "
+                                "last as 0; it has to be given once"), (directory, fault)
+    # What the last value does to the rest of the record is not said: it may not be the one meant.
+    turned = robot()
+    turned["joints"][0]["limits"]["upper_rad"] = -9
+    assert check_folder(robots={"n": turned}).failures
+    [fault] = check_folder(robots={"n": given_twice(turned, "upper_rad", 1.5)}).failures
+    assert fault.startswith("n.json joint 'j1': limits.upper_rad is given more than once, first "
+                            "as 1.5 and last as -9"), fault
 
 
 def test_a_size_to_make_a_part_from_needs_a_source():

@@ -137,8 +137,7 @@ def checked(kind: str, file: str, record: dict) -> dict:
     """The record, once it is what its schema says (ADR-0034)."""
     fault = validate.first_fault(record, kind, READS[kind])
     if fault:
-        raise Incomplete(f"{kind} record {file}",
-                         ": ".join(filter(None, (fault.entry, fault.words))))
+        raise Incomplete(f"{kind} record {file}", str(fault))
     return record
 
 
@@ -464,9 +463,19 @@ def sample_ranges(robot: dict) -> list[tuple]:
     return ranges
 
 
+def ranges_to_try(robot: dict) -> list[tuple]:
+    """`sample_ranges`, once nothing else is lacking that an answer about reach needs: a source
+    for each part it reads, and a place for every link and for the tool. None of that depends on
+    the pose, so one pose shows it."""
+    refuse_on_placeholder(robot, "joints", "mimic", "tool")
+    ranges = sample_ranges(robot)
+    tool_matrix(robot, forward_kinematics(robot, {}))
+    return ranges
+
+
 def sample_workspace(robot: dict, samples: int, seed: int) -> list[tuple]:
     """Deterministic given (robot, samples, seed) — ADR-0013."""
-    ranges = sample_ranges(robot)
+    ranges = ranges_to_try(robot)
     rng = random.Random(seed)
     points = []
 
@@ -521,6 +530,17 @@ def narrowed(robot: dict) -> list[str]:
     return said
 
 
+def lacking_for_reach(robot: dict) -> Incomplete | None:
+    """What keeps `reach_verdict` from an answer over this record, or None where nothing does. It
+    runs the same checks and tries no pose, so a list can afford it (ADR-0038)."""
+    try:
+        refuse_faulty_record(robot)
+        ranges_to_try(robot)
+    except Incomplete as exc:
+        return exc
+    return None
+
+
 def reach_verdict(robot: dict, target, tolerance_mm: float,
                   samples: int, seed: int) -> dict:
     """Every assumption that makes this true is in the returned value."""
@@ -534,7 +554,6 @@ def reach_verdict(robot: dict, target, tolerance_mm: float,
                            "base is (ADR-0009)"),
             "tool_offset": tool_offset_description(robot),
         })
-        refuse_on_placeholder(robot, "joints", "mimic", "tool")
         points = sample_workspace(robot, samples, seed)
     except Incomplete as exc:
         return dict(base, verdict="incomplete", missing=exc.missing, detail=exc.detail)
@@ -977,7 +996,7 @@ def check_pose(robot: dict, pose: dict) -> None:
         # integer too large for a float. No joint sits at any of them.
         if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
             raise ValueError(f"must map joint_id to a finite number, "
-                             f"got {json.dumps(value)} for '{joint_id}'")
+                             f"got {validate.shown(value)} for '{joint_id}'")
     try:
         refuse_faulty_record(robot)
         known = joint_index(robot)
@@ -1033,14 +1052,17 @@ def check_flags(amounts: dict) -> None:
 
 
 def parse_pose(robot: dict, text: str) -> dict:
-    pose = {}
+    pairs = []
     try:
         for pair in text.split(",") if text else []:
             key, _, value = pair.partition("=")
-            pose[key.strip()] = float(value)
+            pairs.append((key.strip(), float(value)))
     except ValueError:
         raise SystemExit(f"--pose is not numbers in the form j1=0.5,j2=-0.2: "
                          f"{text!r}") from None
+    for joint_id, values in validate.repeated(pairs).items():
+        raise SystemExit(f"--pose: {validate.more_than_once(joint_id, values)}")
+    pose = dict(pairs)
     try:
         check_pose(robot, pose)
     except ValueError as exc:

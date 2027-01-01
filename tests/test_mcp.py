@@ -112,18 +112,102 @@ def test_sample_counts_are_clamped_and_the_clamp_is_reported():
 
 def test_list_actuators_surfaces_whether_capacity_is_derivable_at_all():
     """The single most consequential fact about an actuator record, and the one a
-    summariser would drop first."""
+    summariser would drop first. A figure that nobody sourced gives no capacity
+    (ADR-0028), and the list counted it as one. So it is held against `hold`, for a
+    joint that carries nothing."""
     server = load()
-    for row in server.list_actuators():
-        assert "capacity_derivable" in row
-        assert row["capacity_derivable"] == bool(row["continuous_torque_volts"])
+    cited, todo = {"citation": "test fixture"}, {"citation": "TODO(source)"}
+    robot = json.loads(_one_joint(-1))
+    robot["links"][1].update(mass_g=0, source=cited)
+    robot["joints"][0]["actuator_id"] = "t"
+    harness = json.dumps({"harness_id": "t", "robot_id": "t", "source": cited,
+                          "power": {"supply_volts": 12.0}})
+    for record_source, row_sources, derivable in (
+            (cited, [None], True), (todo, [None], False), (cited, [todo], False),
+            (todo, [cited], True), (cited, [], False), (cited, [None, todo], True)):
+        rows = [{"value": 1, "at_volts": 12.0 * number, "how_determined": "measured",
+                 **({"source": source} if source else {})}
+                for number, source in enumerate(row_sources, 1)]
+        actuator = {"actuator_id": "t", "continuous_torque_nm": rows or None,
+                    "source": record_source}
+        with _only_robot(server, json.dumps(robot), actuators=json.dumps(actuator),
+                         harnesses=harness):
+            [listed], held = server.list_actuators(), server.hold("t")
+        case = record_source, row_sources
+        assert listed["capacity_derivable"] is derivable, case
+        assert listed["continuous_torque_volts"] == [12.0, 24.0][:len(rows)], case
+        assert held["verdict"] == ("holds" if derivable else "incomplete"), (case, held)
 
 
-def test_list_robots_surfaces_joints_that_block_every_derivation():
+def _changed(**fields) -> dict:
+    """The robot with one joint, and that joint changed."""
+    robot = json.loads(_one_joint(-1))
+    robot["joints"][0].update(fields)
+    return robot
+
+
+def _robots_that_reach_is_asked_about() -> dict:
+    """Name: (robot, whether `reach` has an answer over it, what else is in `data/`)."""
+    cited, todo = {"citation": "test fixture"}, {"citation": "TODO(source)"}
+    limits = {"lower_rad": -1, "upper_rad": 1, "source": cited}
+    second = {"joint_id": "k", "type": "revolute", "parent": "l", "child": "m", "origin": {},
+              "axis": {"x": 0, "y": 0, "z": 1}, "limits": limits, "source": cited}
+
+    def two_joints(**fields) -> dict:
+        robot = _changed()
+        robot["links"].append({"link_id": "m"})
+        robot["joints"].append({**second, **fields})
+        return robot
+
+    follows = {"joint": "j", "source": cited}
+    return {
+        "as it should be": (_changed(), True, {}),
+        "limits that leave out zero": (_changed(limits={**limits, "lower_rad": .5}), True, {}),
+        "no limits needed": (_changed(type="continuous", limits=None), True, {}),
+        "nothing moves": (_changed(type="fixed", limits=None), True, {}),
+        "no limits": (_changed(limits=None), False, {}),
+        "one bound": (_changed(limits={"lower_rad": -1, "source": cited}), False, {}),
+        "limits nobody sourced": (_changed(limits={**limits, "source": todo}), False, {}),
+        "a joint nobody sourced": (_changed(source=todo), False, {}),
+        "a type with no bounds": (_changed(type="floating", limits=None), False, {}),
+        "two joints": (two_joints(), True, {}),
+        "two ends": (two_joints(parent="base"), False, {}),
+        "two ends, and the tool on one": (
+            {**two_joints(parent="base"), "tool": {"offset": {}, "attached_to": "m",
+                                                   "source": cited}}, True, {}),
+        "a tool nobody sourced": (
+            {**_changed(), "tool": {"offset": {}, "source": todo}}, False, {}),
+        "a part that nothing holds": (
+            {**_changed(), "links": [{"link_id": one} for one in "base l m".split()]}, False, {}),
+        "a joint that follows": (two_joints(mimic=follows), True, {}),
+        "a joint that follows, without limits": (
+            two_joints(mimic=follows, limits=None), False, {}),
+        "a joint that follows past its stop": (
+            two_joints(mimic={**follows, "offset": 5}), False, {}),
+        "a cable record that cannot be read": (_changed(), False, {"harnesses": "{"}),
+        "a cable record of another robot": (
+            _changed(), True, {"harnesses": '{"harness_id": "h", "robot_id": "u", "x": 5}'}),
+    }
+
+
+def test_list_robots_calls_derivable_what_reach_has_an_answer_for():
+    """Only joints without limits counted. So a robot with a placeholder, or with two ends and
+    nothing that says which one is meant, was called derivable, and `reach` then said
+    `incomplete` (ADR-0038)."""
     server = load()
-    for row in server.list_robots():
-        assert "joints_without_limits" in row
-        assert row["derivable"] == (not row["joints_without_limits"])
+    for name, (robot, derivable, others) in _robots_that_reach_is_asked_about().items():
+        with _only_robot(server, json.dumps(robot), **others):
+            [listed], answer = server.list_robots(), server.reach("t", samples=20)
+        assert listed["derivable"] is derivable, (name, listed)
+        assert (answer.get("verdict") != "incomplete") is derivable, (name, answer)
+        lacking = {"missing", "detail"}
+        if derivable:
+            assert not lacking & set(listed), (name, listed)
+        else:
+            assert all(listed[field] == answer[field] for field in lacking), (name, listed)
+        assert listed["joints_without_limits"] == [
+            joint["joint_id"] for joint in robot["joints"]
+            if joint["type"] == "revolute" and not joint["limits"]], name
 
 
 def test_reach_passes_the_caveats_through_untouched():
@@ -174,6 +258,8 @@ def test_every_tool_has_a_docstring_that_states_its_refusal():
 BAD_POSES = (
     ("not json", "pose_json cannot be read as JSON"),
     ("9" * 5000, "pose_json cannot be read as JSON"),    # more digits than Python reads
+    ("[" * 100000, "pose_json cannot be read as JSON"),  # and deeper than it follows
+    ('{"j": 0.5, "j": 0.7}', "pose_json: j is given more than once, first as 0.5 and last as 0.7"),
     ("[1, 2]", "got [1, 2]"),
     ('{"j": "left"}', "got \"left\" for 'j'"),
     ('{"j": null}', "got null for 'j'"),
@@ -234,13 +320,14 @@ def _only_robot(server, record: str, **others: str):
             path = Path(folder) / "data" / directory / "t.json"
             path.parent.mkdir(parents=True)
             path.write_text(text, encoding="utf-8")
-        # The server reads robots itself and leaves assemblies and harnesses to `manifest`.
-        original = server.ROOT, server.manifest_lib.ROOT
-        server.ROOT = server.manifest_lib.ROOT = Path(folder)
+        # Each reads files of its own: the server robots and the lists, `manifest` what a parts
+        # list is made from, `kinematics` the actuators and the harnesses.
+        original = server.ROOT, server.manifest_lib.ROOT, server.kin.ROOT
+        server.ROOT = server.manifest_lib.ROOT = server.kin.ROOT = Path(folder)
         try:
             yield
         finally:
-            server.ROOT, server.manifest_lib.ROOT = original
+            server.ROOT, server.manifest_lib.ROOT, server.kin.ROOT = original
 
 
 def _ask(server, method: str, *args):
@@ -263,6 +350,22 @@ def test_every_refusal_is_raised_as_a_tool_error():
             except server.ToolError:
                 continue
             raise AssertionError(f"{tool}({str(arguments)[:60]}) was not refused")
+
+
+def test_a_pose_that_python_reads_and_cannot_write_out_is_refused(monkeypatch):
+    """It reads deeper than it writes, and how deep each of them goes differs from build to
+    build. So the pose is handed over as read."""
+    server, robot, deep = load(), json.loads(BARE), []
+    for _ in range(100_000):
+        deep = [deep]
+    for pose, wanted in ((deep, "a number"), ({"j": deep}, "a finite number")):
+        monkeypatch.setattr(server.validate_lib, "parsed", lambda _, pose=pose: (pose, []))
+        try:
+            server._pose(robot, "as read")
+        except server.ToolError as exc:
+            assert f"must map joint_id to {wanted}, got nested too deeply" in str(exc)
+            continue
+        raise AssertionError(f"{wanted}: not refused")
 
 
 def test_every_refusal_reaches_the_caller_with_its_reason():
@@ -383,6 +486,39 @@ def test_a_broken_file_reaches_the_caller_with_its_fault():
                              f"until it is corrected there"), text
         assert folder not in text, text
         assert sent.is_error and text in sent.content[0].text, sent
+
+
+def test_a_field_that_a_file_gives_twice_reaches_the_caller():
+    """Nothing in the record that Python makes of such a file shows it, so every tool went on with
+    the last value (ADR-0038). A list names the record and its fault, as for any other one."""
+    server = load()
+    records = {"robots": BARE, **THEIRS, "actuators": '{"actuator_id": "t"}'}
+    words = 't.json: note is given more than once, first as "a" and last as "b"; it has to be'
+    for tool, arguments, directory in WITHOUT_ITS_FILE:
+        files = {**records, directory: '{"note": "a", "note": "b", ' + records[directory][1:]}
+        with _only_robot(server, files.pop("robots"), **files):
+            sent = _ask(server, "call_tool", tool, arguments)
+            report = server.validate()
+            try:
+                answer = getattr(server, tool)(**arguments)
+            except server.ToolError as exc:
+                answer = str(exc)
+        assert any(fault.startswith(words) for fault in report["failures"]), (tool, report)
+        if tool.startswith("list_"):
+            key = f"{directory.removesuffix('s')}_id"
+            assert [*answer[0]] == [key, "fault"] and answer[0][key] == "t", answer
+            assert answer[0]["fault"].startswith(words) and not sent.is_error, (answer, sent)
+        else:
+            assert isinstance(answer, str) and answer.startswith(words), (tool, answer)
+            assert f"That is a fault in data/{directory}/" in answer, answer
+            assert sent.is_error and answer in sent.content[0].text, sent
+
+
+def test_a_record_reaches_the_caller_as_its_file_has_it():
+    server = load()
+    with _only_robot(server, BARE):
+        sent = _ask(server, "call_tool", "describe_robot", {"robot_id": "t"})
+    assert not sent.is_error and json.loads(sent.content[0].text) == json.loads(BARE), sent
 
 
 def test_every_tool_that_reads_a_file_is_asked_without_it():
