@@ -1811,7 +1811,7 @@ The sources were read on 2026-12-30, the one of ROS-Industrial on 2026-12-31. No
 ## ADR-0036 - One record for each name, no list of parts from a record with a fault, and a record says whether there is a tool
 
 **Date:** 2026-12-31
-**Status:** accepted (completes ADR-0034; replaces what ADR-0035 says about the tool of an imported robot)
+**Status:** accepted (completes ADR-0034; replaces what ADR-0035 says about the tool of an imported robot. ADR-0037 decides what this one leaves open)
 
 **Context.** Since ADR-0034 an answer asks whether the record is what its schema says. In some places ClawBot still went on as if nothing were wrong, or ended in a traceback that named no record. The examples come from trial robots that describe no hardware.
 
@@ -1842,6 +1842,35 @@ The sources were read on 2026-12-30, the one of ROS-Industrial on 2026-12-31. No
 
 **What this does not settle.**
 
-- From version 2.1 of the MCP SDK on, a caller that asks the server about a robot whose file is broken, or whose name two files have, reads only that the tool failed. The reason stays in the server's log.
+- From version 2.1 of the MCP SDK on, a caller that asks the server about a robot whose file is broken, or whose name two files have, reads only that the tool failed. The reason stays in the server's log. ADR-0037 decides it.
 
 **Consequences.** No answer about the robot in `data/` changes, and neither does its list of parts. A robot record without the field `tool` needs it now before anything is answered about it, and so does every imported one. The robots in five of our own test files did not have it, and nobody had noticed. A whole number among the angles of a tool, or in `backlash_rad`, gets the warning that the angles of a joint have.
+
+## ADR-0037 - A file that leaves nothing to answer from is named to the caller
+
+**Date:** 2026-12-31
+**Status:** accepted (decides what ADR-0036 leaves open; replaces a rule of 2026-12-23 that stood only in a comment of the MCP server)
+
+**Context.** From version 2.1 of the MCP SDK on, an exception that is no `ToolError` counts as a crash. The caller reads which tool failed, and the reason stays in the log of the server. So on 2026-12-23 every refusal of an input became a `ToolError`. A file that does not parse was left out of that on purpose: an error reads like a mistake of the caller, and here the caller made none.
+
+With such a version, an assistant that asks about a robot whose file is broken reads that the tool failed, and nothing else. It cannot tell anybody that a file has to be corrected, or which one. Since ADR-0036 the same holds for a name that two files have.
+
+The two lists of the server did worse. The examples come from trial records that describe no hardware.
+
+- With `"links": 5` in one robot, or `"stall_torque_nm": 5` in one actuator, the whole list ended in a crash, and no other record was shown.
+- `"links": "x"` was listed as one link.
+- A robot with a joint that has no source was listed as `derivable`, while `forward_kinematics`, `reach` and `hold` answered `incomplete`.
+
+**Decision, for a file.** Where a file leaves nothing to answer from, the caller gets a `ToolError` that names it. That is a file that cannot be read or does not say which record it is, where no other file has the name that was asked for. It is also two files of one name. The text says what is wrong, in which folder of `data/` it is, and that there is no answer until it is corrected there. So nobody looks for the mistake in the question. The text does not say that the question was right either: a file without a name may not be the one that was asked for.
+
+**Decision, for a list.** A record that is not what its schema says is listed with its id and its `fault`, and with nothing else. The other records are listed as before. A list asks about the parts of a record that the answers read, so both name the same fault. A file that does not say which record it is still stops a list, as ADR-0036 decides.
+
+**Rejected: an answer with the verdict `refused`.** The description of a robot and the two lists have no verdict. An answer without a robot in it could pass for a robot about which nothing is known.
+
+**Rejected: leave the reason in the log.** Whoever runs the server can read it there. Whoever asks cannot.
+
+**What this does not settle.**
+
+- `derivable` in the list of robots looks at faults and at missing limits. Where a joint has a placeholder, or where the robot has several ends and the record does not say which one carries the tool, it is still `true`, and `reach` answers `incomplete`.
+
+**Consequences.** No answer about the records in `data/` changes, and neither does a list of them. A tool that comes later and reads a file needs a line in the table of `tests/test_mcp.py`, or a test fails.

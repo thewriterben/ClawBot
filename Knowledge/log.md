@@ -1232,3 +1232,20 @@ word for a tool, so an import leaves the field out.
 **An import reads a number or stops.** Before, any other text there ended it in a traceback, or
 counted as not given. With two numbers in an `xyz`, the joint came to sit at the origin of its
 parent, in a record that looked finished.
+
+## [2026-12-31] decision | A broken file is named to the one who asks
+
+Source: the code, and trial files that describe no hardware. -> ADR-0037
+
+**The reason goes to the caller.** From version 2.1 of the MCP SDK on, the text of an ordinary
+exception stays in the server's log. Since 2026-12-23 that was so on purpose for a file that does
+not parse, because an error reads like a mistake of the caller. It is a `ToolError` now, and its
+text says in which folder the fault is.
+
+**A list goes on past a record with a fault.** It has its id and its `fault` there, and nothing
+else. Before, one such record could end the whole list in a crash.
+
+**Two pages here had not followed the robot record.** [[clawbot]] said that there is no code and
+that `data/robots/` is empty, and [[clawcam]] said that there is no robot record. Both are
+corrected, and so are the README files in `data/robots/` and `data/actuators/`. `check_claims.py`
+reads those two now.

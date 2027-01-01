@@ -60,7 +60,12 @@ for a joint it does not mention, and so is an empty one.
 
 A fault in a record is not a mistake of the caller. The answer is `incomplete` then, and names
 the fault: a joint that leads to a link nobody declared, a number without a source, a field
-that the schema does not know (ADR-0034).
+that the schema does not know (ADR-0034). `list_robots` and `list_actuators` show such a record
+with its id and its `fault`, and the others in full.
+
+A file that cannot be read leaves nothing to answer from, and neither do two files of one name.
+That is an error too. Its text names the file, what is wrong with it, and the folder of `data/`
+in which it is corrected, so that nobody looks for the mistake in the question (ADR-0037).
 
 A verdict of `incomplete` or `refused` is an answer, not an error. A robot with several ends whose
 record does not say which one carries the tool gets `incomplete`, with `tool.attached_to` under

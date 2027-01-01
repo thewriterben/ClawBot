@@ -29,6 +29,7 @@ Requires:  pip install -r clawbot_mcp/requirements.txt
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -65,24 +66,41 @@ def _clamp_samples(samples: int) -> tuple[int, str | None]:
                          f"The verdict below was computed at the clamped count.")
 
 
-def _read(directory: str, key: str) -> list:
-    """Every record of a kind. A list without the file that cannot be read would look complete."""
+# An input that cannot be used is refused with a ToolError that names it, and so is a file
+# in data/ that leaves nothing to answer from (ADR-0037). From SDK 2.1 on, an ordinary
+# exception counts as a crash: the caller reads only which tool failed, and the reason stays
+# in this server's log. An error reads like a mistake of the caller, so the one about a file
+# says where the fault is. A verdict of "incomplete" or "refused" is an answer, returned like
+# any other.
+
+
+@contextlib.contextmanager
+def _faults_told(directory: str):
+    """What is wrong with a file of this folder, as an error that reaches the caller."""
+    try:
+        yield
+    except validate_lib.Unclear as exc:
+        raise ToolError(f"{exc}. That is a fault in data/{directory}/, and this has no answer "
+                        f"until it is corrected there") from exc
+
+
+def _read(directory: str, key: str, parts: tuple) -> list:
+    """Every record of a kind, each with the first fault in these parts of it, or None.
+    A list without the file that cannot be read would look complete, so then there is none."""
     found, nameless = validate_lib.named(ROOT / "data" / directory, key)
-    if nameless:
-        raise validate_lib.Unclear(*nameless[0])
-    return [record for _, record in found]
-
-
-# An input that cannot be used is refused with a ToolError that names it. From SDK
-# 2.1 on, an ordinary exception counts as a crash: the caller reads only which tool
-# failed, and the reason stays in this server's log. So a ToolError is for what the
-# caller sent. A record that does not parse, or whose name another file has too, stays
-# the fault it is, and a verdict of "incomplete" or "refused" is an answer, returned
-# like any other.
+    with _faults_told(directory):
+        if nameless:
+            raise validate_lib.Unclear(*nameless[0])
+    out = []
+    for file, record in found:
+        fault = validate_lib.first_fault(record, key.removesuffix("_id"), parts)
+        out.append((record, fault and ": ".join(filter(None, (file, fault.entry, fault.words)))))
+    return out
 
 
 def _robot(robot_id: str) -> dict:
-    found = validate_lib.the_one(ROOT / "data" / "robots", "robot_id", robot_id)
+    with _faults_told("robots"):
+        found = validate_lib.the_one(ROOT / "data" / "robots", "robot_id", robot_id)
     if found is None:
         raise ToolError(f"no robot '{robot_id}' in data/robots/")
     return found[1]
@@ -121,7 +139,8 @@ def _named(directory: str, entry_id: str, key: str) -> dict | None:
     """The record that was named, or None when none was."""
     if not entry_id:
         return None
-    record = manifest_lib.load(directory, entry_id, key)
+    with _faults_told(directory):
+        record = manifest_lib.load(directory, entry_id, key)
     if record is None:
         raise ToolError(f"no {key.removesuffix('_id')} '{entry_id}' in data/{directory}/")
     return record
@@ -131,9 +150,13 @@ def _named(directory: str, entry_id: str, key: str) -> dict | None:
 def list_robots() -> list:
     """Every robot record, summarised: id, kind, link and joint counts, and —
     importantly — which joints have no limits, because those make every
-    derivation over this robot answer incomplete (ADR-0003)."""
+    derivation over this robot answer incomplete (ADR-0003). A record that is not
+    what its schema says has only its id and its `fault` here (ADR-0037)."""
     out = []
-    for robot in _read("robots", "robot_id"):
+    for robot, fault in _read("robots", "robot_id", kin.READS["robot"]):
+        if fault:
+            out.append({"robot_id": robot["robot_id"], "fault": fault})
+            continue
         unlimited = [j["joint_id"] for j in robot.get("joints", [])
                      if j.get("type") in ("revolute", "prismatic") and not j.get("limits")]
         out.append({
@@ -154,9 +177,14 @@ def list_robots() -> list:
 def list_actuators() -> list:
     """Every actuator record. `capacity_derivable` is the field that matters:
     most datasheets publish stall torque and no continuous rating, and only the
-    continuous figure may feed a capacity derivation (ADR-0004)."""
+    continuous figure may feed a capacity derivation (ADR-0004). A record that is not
+    what its schema says has only its id and its `fault` here (ADR-0037)."""
     out = []
-    for act in _read("actuators", "actuator_id"):
+    for act, fault in _read("actuators", "actuator_id",
+                            ("stall_torque_nm", *kin.READS["actuator"])):
+        if fault:
+            out.append({"actuator_id": act["actuator_id"], "fault": fault})
+            continue
         cont = act.get("continuous_torque_nm") or []
         stall = act.get("stall_torque_nm") or []
         out.append({

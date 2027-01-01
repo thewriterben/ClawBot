@@ -2,8 +2,11 @@
 
 One actuator per file, validated against [`schema/actuator.schema.json`](../../schema/actuator.schema.json).
 
-**One entry**, as of 2026-08-22: the ROBOTIS Dynamixel XM430-W350, written from the vendor's own
-e-Manual. It is here mainly to demonstrate what the schema refuses.
+The first entry is the ROBOTIS Dynamixel XM430-W350, written from the vendor's own e-Manual. It
+is here mainly to demonstrate what the schema refuses. Two more are about the MG90S:
+`towerpro-mg90s` holds what TowerPro publishes, and `mg90s-clone-unbranded` is the servo in the
+robot `pan-tilt-mg90s`. The clone has no torque figure of any kind, because the figures of
+another maker's part are not its own ([ADR-0024](../../DECISIONS.md)).
 
 The prediction in this file's previous version was that most entries would carry a
 `stall_torque_nm` and a null `continuous_torque_nm`, because that is what hobby datasheets

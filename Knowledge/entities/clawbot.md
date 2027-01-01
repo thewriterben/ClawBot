@@ -1,7 +1,7 @@
 ---
 title: ClawBot
 type: entity
-updated: 2026-08-22
+updated: 2026-12-31
 sources:
   - ClawBot/DECISIONS.md
   - ClawBot/README.md
@@ -11,7 +11,7 @@ sources:
 
 This repo. The fifth Open\*Core peer: **mechanisms** — links, joints, actuators, and what they can reach.
 
-**Status:** scaffold. Schemas, six ADRs, and this wiki. No code.
+**Status:** pre-alpha. What there is, and how many of each, stands in this repo's `CLAUDE.md`, where `check_claims.py` compares the numbers.
 
 ## What it models
 
@@ -45,7 +45,9 @@ binding, deriving Track 0 safety limits from a cited body model. A peer reads Cl
 
 **The marker stays anyway.** That crate was written in the same session, by the same author, at
 the same person's direction, and it is deliberately unwired — its own ROADMAP entry says the
-first condition to wire it is not Oh-Ben-Claw's to meet, because `data/robots/` here is empty.
+first condition to wire it is not Oh-Ben-Claw's to meet, because `data/robots/` here was empty
+then. It has a record by now, written before the build: no joint in it has limits, so there is
+still no safety limit to derive from it.
 Building your own consumer and then citing it as demand is circular, and it is exactly the
 self-satisfying move a provenance wiki exists to catch. ADR-0001's admission stands unchanged.
 

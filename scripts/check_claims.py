@@ -78,6 +78,7 @@ class Report:
         self.failures: list[str] = []
         self.skipped: list[str] = []
         self.checked = 0
+        self.docs: set[str] = set()
 
     def claim(self, doc: str, label: str, pattern: str, actual: int) -> None:
         """A count claimed in prose must equal the count derived from the repo."""
@@ -86,6 +87,7 @@ class Report:
         if not found:
             return  # the document does not make this claim; that is allowed
         self.checked += 1
+        self.docs.add(doc)
         ok = forms(actual)
         for raw in found:
             if raw.lower() not in ok:
@@ -98,6 +100,7 @@ class Report:
         if not when:
             return
         self.checked += 1
+        self.docs.add(doc)
         text = (ROOT / doc).read_text(encoding="utf-8")
         if phrase.lower() in text.lower():
             self.failures.append(f"{doc}: says {phrase!r}, but {because}")
@@ -153,6 +156,13 @@ def main() -> int:
         r.forbid(doc, "holds one real record", actuators + robots != 1,
                  f"data/ holds {actuators + robots}")
 
+    # Nothing read the README beside the records: one called its folder empty, and the other
+    # counted one entry, long after both had stopped being true.
+    for kind, held in (("robots", robots), ("actuators", actuators)):
+        doc = f"data/{kind}/README.md"
+        r.claim(doc, f"entries in data/{kind}/", rf"({NUM}) entr(?:y|ies)", held)
+        r.forbid(doc, "empty on purpose", held > 0, f"data/{kind}/ holds {held}")
+
     if args.python_tests is None:
         r.skipped.append("Python test count (pass --python-tests)")
     if args.rust_tests is None:
@@ -160,7 +170,7 @@ def main() -> int:
 
     print(f"derived: {adrs} ADRs, {schemas} schemas, {scripts} scripts, "
           f"{robots} robot(s), {actuators} actuator(s)")
-    print(f"{r.checked} claim(s) checked across {len(DOCS)} document(s)")
+    print(f"{r.checked} claim(s) checked across {len(r.docs)} document(s)")
     for s in r.skipped:
         print(f"  SKIPPED {s}")
     for f in r.failures:
