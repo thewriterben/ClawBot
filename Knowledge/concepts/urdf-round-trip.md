@@ -14,7 +14,7 @@ sources:
   - https://raw.githubusercontent.com/ros2/ros2_documentation/5ff6b51022127957ba0c440292c9f702d3275a9a/source/Capabilities/Simulation/URDF/Building-a-Movable-Robot-Model-with-URDF.rst (retrieved 2026-12-30)
   - https://raw.githubusercontent.com/ros-industrial/universal_robot/f2f8613b357ef5a704b9befbbcb967fd024e9bd4/ur_description/urdf/inc/ur_macro.xacro (retrieved 2026-12-31)
   - ClawBot/schema/robot.schema.json
-  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031, ADR-0032, ADR-0033, ADR-0035)
+  - ClawBot/DECISIONS.md (ADR-0003, ADR-0005, ADR-0031, ADR-0032, ADR-0033, ADR-0035, ADR-0036)
 ---
 
 # The URDF round trip, and what it costs ADR-0005
@@ -85,6 +85,9 @@ The mirror problem, and the more dangerous one because it is silent.
   any. So stops on a `continuous` joint say nothing, and are not imported. On a joint of
   another type `lower="0" upper="0"` imports as it stands, with a note: it can be a joint that
   cannot move, or one whose stops nobody gave (ADR-0035).
+- A text where a number belongs, such as `effort="abc"` or an `xyz` with two numbers, is no
+  gap. Read as one, such an `xyz` puts the joint at the origin of its parent. So the import
+  names every such place and makes no record (ADR-0036).
 
 An importer that trusts the parser's output writes plausible values into a repo whose
 entire purpose is refusing them. **The importer must read the XML, not the parsed tree** —
@@ -105,7 +108,7 @@ by the format, not stated by the author.
 | `dynamics` damping/friction | none | out of scope, and both default to `0` in URDF — the same absence-as-zero trap |
 | lengths in **metres** (REP-103) | millimetres (ADR-0005) | converts; one boundary, one factor of 1000. The `multiplier` of a `mimic` between a joint that slides and one that turns has a length in it too (ADR-0031) |
 | `effort` and `velocity`: N·m and rad/s where the joint turns, N and m/s where it slides | `effort_nm` and `velocity_rad_s`, or `effort_n` and `velocity_mm_s` | converts by the type of the joint (ADR-0032) |
-| no word for a tool | `tool`, with an offset | export writes a link on a fixed joint named `tool_mount`. Import does not know it again: the tool comes back as a link, and a note says so (ADR-0035) |
+| no word for a tool | `tool`, with an offset | export writes a link on a fixed joint named `tool_mount`. Import does not know it again: the tool comes back as a link, and a note says so (ADR-0035). The record leaves open whether there is a tool (ADR-0036) |
 
 ## The verdict on ADR-0005
 

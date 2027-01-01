@@ -124,48 +124,38 @@ class Incomplete(Exception):
 
 
 def load_robot(robot_id: str) -> dict:
-    for path in sorted((ROOT / "data" / "robots").glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("robot_id") == robot_id:
-            return doc
-    raise SystemExit(f"no robot '{robot_id}' in data/robots/")
+    try:
+        found = validate.the_one(ROOT / "data" / "robots", "robot_id", robot_id)
+    except validate.Unclear as exc:
+        raise SystemExit(str(exc)) from None
+    if found is None:
+        raise SystemExit(f"no robot '{robot_id}' in data/robots/")
+    return found[1]
 
 
-def records(directory: str, kind: str, name_field: str, name: str) -> tuple[list, list]:
-    """The records in data/<directory> that have this name, as (file, record), and the files
-    that do not say what name they have, as (file, why).
-
-    Raises `Incomplete` for one that has it and is not what its schema says (ADR-0034)."""
-    found, nameless = [], []
-    for path in sorted((ROOT / "data" / directory).glob("*.json")):
-        record, why = validate.record_in(path)
-        if record is not None and not isinstance(record.get(name_field), str):
-            record, why = None, f"it has no {name_field} that is a name"
-        if record is None:
-            nameless.append((path.name, why))
-        elif record[name_field] == name:
-            fault = validate.first_fault(record, kind, READS[kind])
-            if fault:
-                raise Incomplete(f"{kind} record {path.name}",
-                                 ": ".join(filter(None, (fault.entry, fault.words))))
-            found.append((path.name, record))
-    return found, nameless
+def checked(kind: str, file: str, record: dict) -> dict:
+    """The record, once it is what its schema says (ADR-0034)."""
+    fault = validate.first_fault(record, kind, READS[kind])
+    if fault:
+        raise Incomplete(f"{kind} record {file}",
+                         ": ".join(filter(None, (fault.entry, fault.words))))
+    return record
 
 
 def load_actuator(actuator_id: str) -> dict | None:
-    found, nameless = records("actuators", "actuator", "actuator_id", actuator_id)
-    if nameless and not found:
-        name, why = nameless[0]
-        raise Incomplete(f"actuator record {name}",
-                         f"{why}. It may be the one of actuator '{actuator_id}', which no other "
-                         f"file describes (ADR-0034)")
-    return found[0][1] if found else None
+    try:
+        found = validate.the_one(ROOT / "data" / "actuators", "actuator_id", actuator_id)
+    except validate.Unclear as exc:
+        raise Incomplete(f"actuator record {exc.file}", exc.why) from None
+    return checked("actuator", *found) if found else None
 
 
 def harnesses(robot_id: str) -> list[tuple]:
     """(file, record) for every harness record of this robot. It can have several, so a file
     that does not say whose it is may be one more."""
-    found, nameless = records("harnesses", "harness", "robot_id", robot_id)
+    found, nameless = validate.named(ROOT / "data" / "harnesses", "robot_id")
+    found = [(file, checked("harness", file, record)) for file, record in found
+             if record["robot_id"] == robot_id]
     if nameless:
         name, why = nameless[0]
         raise Incomplete(f"harness record {name}",

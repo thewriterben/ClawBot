@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -36,11 +37,84 @@ def imported(xml: str):
     return urdf.import_urdf(write(xml), None)
 
 
+# Every number that the import reads, each with a value of its own in this file.
+READ = """<robot name="r"><link name="base"/><link name="hand"/>
+  <link name="arm"><inertial><origin xyz="1 2 3"/><mass value="4"/></inertial></link>
+  <joint name="j" type="revolute"><parent link="base"/><child link="arm"/>
+    <origin xyz="5 6 7" rpy="0.1 0.2 0.3"/><axis xyz="0 0 1"/>
+    <limit lower="-1" upper="1.5" effort="8" velocity="9"/></joint>
+  <joint name="k" type="revolute"><parent link="arm"/><child link="hand"/><axis xyz="0 1 0"/>
+    <limit lower="-2" upper="2.5" effort="18" velocity="19"/>
+    <mimic joint="j" multiplier="2" offset="0.5"/></joint></robot>"""
+PLACES = (("link 'arm'", "origin", "xyz", "1 2 3"), ("link 'arm'", "mass", "value", "4"),
+          ("joint 'j'", "origin", "xyz", "5 6 7"), ("joint 'j'", "origin", "rpy", "0.1 0.2 0.3"),
+          ("joint 'j'", "axis", "xyz", "0 0 1"), ("joint 'j'", "limit", "lower", "-1"),
+          ("joint 'j'", "limit", "upper", "1.5"), ("joint 'j'", "limit", "effort", "8"),
+          ("joint 'j'", "limit", "velocity", "9"), ("joint 'k'", "mimic", "multiplier", "2"),
+          ("joint 'k'", "mimic", "offset", "0.5"))
+
+
+def unreadable(xml: str) -> list[str]:
+    """What the import stopped at."""
+    try:
+        robot, _ = imported(xml)
+    except urdf.Unreadable as exc:
+        return exc.places
+    raise AssertionError(f"imported: {robot}")
+
+
+def test_a_number_that_the_import_reads_is_one_or_stops_it():
+    """ADR-0036. `effort="abc"` ended it in a traceback, and an `xyz` with two numbers was dropped:
+    the joint then sat where its parent is."""
+    imported(READ)
+    everywhere, expected = READ, []
+    for part, tag, field, value in PLACES:
+        given, three = f'{field}="{value}"', len(value.split()) == 3
+        assert READ.count(given) == 1, given
+        texts = ["abc", "", "1 2", "1 2 3 4", "4m"]
+        if tag != "limit":
+            texts += ["nan 0 0" if three else "nan", "0 inf 0" if three else "-inf"]
+        for text in texts:
+            [said] = unreadable(READ.replace(given, f'{field}="{text}"'))
+            assert said == (f'{part}: <{tag} {field}="{text}"> has to be '
+                            f'{"three finite numbers" if three else "a finite number"}'), said
+        everywhere = everywhere.replace(given, f'{field}="x"')
+        expected.append(f'{part}: <{tag} {field}="x">')
+    assert (sorted(said.split(" has to be")[0] for said in unreadable(everywhere))
+            == sorted(expected))
+
+
+def test_a_file_that_is_no_robot_description_stops_the_import():
+    no_xml = "it cannot be read as XML: "
+    for text, words in (("", no_xml), ("no XML", no_xml), ("<robot>", no_xml),
+                        ('<?xml version="1.0" encoding="none-such"?><robot/>', no_xml),
+                        ('<?xml version="1.0" encoding="utf-32"?><robot/>', no_xml),
+                        ("<html/>", "its outermost element is <html>, not <robot>")):
+        [said] = unreadable(text)
+        assert said.startswith(words), said
+    try:
+        urdf.import_urdf(Path(urdf.__file__).parent, None)
+    except urdf.Unreadable as exc:
+        assert exc.places[0].startswith("it cannot be opened: "), exc.places
+    else:
+        raise AssertionError("a folder was imported")
+
+
+def test_the_command_line_names_what_it_cannot_import():
+    path = write(READ.replace('effort="8"', 'effort="abc"'))
+    answer = subprocess.run([sys.executable, urdf.__file__, "import", str(path)],
+                            capture_output=True, text=True)
+    assert (answer.returncode, answer.stdout) == (1, ""), answer
+    assert answer.stderr.startswith("REFUSED: cannot import "), answer
+    assert """joint 'j': <limit effort="abc"> has to be a finite number""" in answer.stderr, answer
+    assert "Traceback" not in answer.stderr, answer
+
+
 def exportable_robot() -> dict:
     """Fully sourced: bounds, effort and velocity all present. This one exports."""
     return {
         "schema_version": 0, "robot_id": "exportable", "kind": "arm",
-        "base_link": "base",
+        "base_link": "base", "tool": None,
         "links": [{"link_id": "base", "part_id": "mechanical/x", "source": SRC},
                   {"link_id": "arm", "part_id": "mechanical/x", "mass_g": 250,
                    "center_of_mass_mm": {"x": 50, "y": 0, "z": 10}, "source": SRC}],
@@ -161,7 +235,7 @@ def test_a_weight_is_imported_with_its_place():
 def test_a_weight_with_no_place_imports_as_unknown_not_as_the_joint():
     """urdfdom puts it at the link's own origin and logs nothing. There it would not load
     the joint that moves the link, so `hold` could say `holds` for a joint that does not."""
-    for origin in ("", '<origin rpy="0 0 0"/>', '<origin xyz="0.1 0"/>'):
+    for origin in ("", '<origin rpy="0 0 0"/>'):
         robot, notes = imported(f"""
           <robot name="r">
             <link name="base"/>
@@ -259,10 +333,13 @@ def test_safety_controller_is_flagged_as_a_second_limit_set():
     assert any("second limit set" in n for n in notes)
 
 
-def test_imported_tool_is_null_and_says_why():
+def test_an_import_does_not_say_whether_there_is_a_tool():
+    """The format has no word for one, and null would say that there is none (ADR-0036)."""
     robot, _ = imported('<robot name="r"><link name="base"/></robot>')
-    assert robot["tool"] is None
-    assert "meaningless" in robot["note"]
+    assert "tool" not in robot and "`tool` is left out" in robot["note"]
+    answer = kinematics.fk_verdict(robot, {})
+    assert (answer["verdict"], answer["missing"]) == ("incomplete", "tool")
+    assert kinematics.fk_verdict(robot | {"tool": None}, {})["tool_mm"] == [0, 0, 0]
     # A file that ClawBot wrote has the tool as a link, so its offset is in the record already.
     assert "a second one would count it twice" in robot["note"]
 
@@ -318,7 +395,7 @@ def test_a_mimic_is_exported_in_metres_where_a_joint_slides():
     for leads, follows, in_file, in_record in [*COUPLINGS, absent]:
         robot, _ = imported(coupled(leads, follows, {}))
         robot["joints"][0]["mimic"] = {"joint": "pinion", **in_record}
-        xml, refusals = urdf.export_urdf(robot)
+        xml, refusals = urdf.export_urdf(robot | {"tool": None})
         assert refusals == []
         mimic = ET.fromstring(xml).find(".//mimic").attrib
         assert same_numbers(mimic, in_file), (leads, follows, mimic)
@@ -439,7 +516,7 @@ def test_two_names_that_become_one_are_said_and_never_written():
         '<joint name="j1" type="fixed"><parent link="base"/><child link="arm_1"/></joint>'
         '<joint name="j2" type="fixed"><parent link="base"/><child link="arm-1"/></joint></robot>')
     assert any("duplicate link_id 'arm-1'" in note for note in notes)
-    xml, refusals = urdf.export_urdf(robot)
+    xml, refusals = urdf.export_urdf(robot | {"tool": None})
     assert xml is None and any("duplicate link_id 'arm-1'" in said for said in refusals)
 
 
@@ -560,9 +637,8 @@ def test_a_tool_without_a_name_is_called_tool():
 
 
 def test_a_robot_without_a_tool_gets_no_part_for_one():
-    for robot in (exportable_robot(), exportable_robot() | {"tool": None}):
-        xml, refusals = urdf.export_urdf(robot)
-        assert refusals == [] and links_of(xml) == ["base", "arm"] and "tool" not in xml
+    xml, refusals = urdf.export_urdf(exportable_robot())
+    assert refusals == [] and links_of(xml) == ["base", "arm"] and "tool" not in xml
 
 
 def test_a_tool_with_the_name_of_a_link_is_refused():
@@ -648,8 +724,8 @@ def test_the_end_of_the_tool_is_the_same_point_after_the_round_trip():
     original["joints"][0]["limits"]["upper_rad"] = 2
     xml, _ = urdf.export_urdf(original)
     back, _ = urdf.import_urdf(write(xml), "exportable")
-    assert back["tool"] is None and back["links"][-1]["link_id"] == "probe"
-    for robot in (original, back):
+    assert "tool" not in back and back["links"][-1]["link_id"] == "probe"
+    for robot in (original, back | {"tool": None}):
         answer = kinematics.fk_verdict(robot, {"j1": math.pi / 2})
         assert [round(c, 3) for c in answer["tool_mm"]] == [120, 10, 80], answer
 

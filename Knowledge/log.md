@@ -1216,3 +1216,19 @@ a link on a fixed joint now, at the offset of the record.
 
 **A 0 for effort or velocity can mean that nobody said.** The XSD has it as the default, so the
 import stores unknown. An export writes both or neither, because urdfdom refuses one alone.
+
+## [2026-12-31] decision | One record for each name, and a record says whether there is a tool
+
+Source: the code, the schemas, and trial robots that describe no hardware. -> ADR-0036
+
+Two files could hold a record of one name, and the one that was read first decided. Nothing is
+answered about such a name now, and both files are named. No list of parts and no Rust binding is
+made from a record with a fault in what they read.
+
+**`null` and a missing field are two claims.** `null` says that there is no tool. Without the field
+nobody has said so, and every answer in which a tool counts is `incomplete`. A URDF file has no
+word for a tool, so an import leaves the field out.
+
+**An import reads a number or stops.** Before, any other text there ended it in a traceback, or
+counted as not given. With two numbers in an `xyz`, the joint came to sit at the origin of its
+parent, in a record that looked finished.

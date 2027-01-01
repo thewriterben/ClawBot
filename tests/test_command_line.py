@@ -30,11 +30,11 @@ ASKED = (("kinematics.py", "fk", "t"), ("kinematics.py", "reach", "t"),
 
 
 def arm(attached_to="l1") -> dict:
+    made = {"make": {"size_mm": {"x": 10, "y": 20, "z": 30}, "material": "petg"}, "source": SRC}
     return {
         "schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base",
         "source": SRC,
-        "links": [{"link_id": "base", "source": SRC},
-                  {"link_id": "l1", "mass_g": 0, "source": SRC}],
+        "links": [{"link_id": "base", **made}, {"link_id": "l1", "mass_g": 0, **made}],
         "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base", "child": "l1",
                     "origin": {}, "axis": {"x": 0, "y": 0, "z": 1}, "source": SRC,
                     "limits": {"lower_rad": 0, "upper_rad": math.pi / 2, "effort_nm": 10,
@@ -44,19 +44,27 @@ def arm(attached_to="l1") -> dict:
     }
 
 
-def ask(robot: dict, script: str, *args: str, **others: dict) -> subprocess.CompletedProcess:
-    """Start a copy of the script that finds this robot and no other in its `data/`.
-    `others` are the records it finds besides, one for each folder that is named."""
+def started(files: dict, script: str, *args: str) -> subprocess.CompletedProcess:
+    """Start a copy of the script that finds these files and no others in its `data/`: under each
+    path there a record, or the text of a file that is none."""
     with tempfile.TemporaryDirectory() as folder:
         for part in "scripts", "schema":
             shutil.copytree(ROOT / part, Path(folder) / part,
                             ignore=shutil.ignore_patterns("__pycache__"))
-        for directory, record in {"robots": robot, **others}.items():
-            path = Path(folder) / "data" / directory / "t.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(record), encoding="utf-8")
+        for name, content in files.items():
+            path = Path(folder) / "data" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content if isinstance(content, str) else json.dumps(content),
+                            encoding="utf-8")
         return subprocess.run([sys.executable, str(Path(folder) / "scripts" / script), *args],
                               capture_output=True, text=True)
+
+
+def ask(robot: dict, script: str, *args: str, **others: dict) -> subprocess.CompletedProcess:
+    """`started` with this robot and no other. `others` are the records it finds besides, one for
+    each folder that is named."""
+    return started({f"{directory}/t.json": record
+                    for directory, record in {"robots": robot, **others}.items()}, script, *args)
 
 
 def refused(answer: subprocess.CompletedProcess, reason: str) -> bool:
@@ -103,9 +111,10 @@ def test_an_amount_that_is_not_finite_or_is_below_zero_is_refused():
 
 def test_a_parts_list_takes_no_parts_from_another_robot():
     def records(robot_id: str) -> dict:
-        return {"assemblies": {"assembly_id": "a", "robot_id": robot_id, "steps": [
-                    {"step_id": "s1", "fasteners": [{"part_id": "m/screw", "qty": 2}]}]},
-                "harnesses": {"harness_id": "h", "robot_id": robot_id}}
+        return {"assemblies": {"assembly_id": "a", "robot_id": robot_id, "source": SRC, "steps": [
+                    {"step_id": "s1", "action": "Screw it on",
+                     "fasteners": [{"part_id": "m/screw", "qty": 2}]}]},
+                "harnesses": {"harness_id": "h", "robot_id": robot_id, "source": SRC}}
 
     for flag, reason in (("--assembly=a", "assembly 'a' is for robot 'u', not for 't'"),
                          ("--harness=h", "harness 'h' is for robot 'u', not for 't'")):
@@ -130,6 +139,19 @@ def test_a_project_is_not_written_from_a_size_without_a_source():
     answer = ask(robot, "manifest.py", "t", "--json")
     assert answer.returncode == 0, answer
     assert "link 'base'" in json.loads(answer.stdout)["warnings"][0], answer
+
+
+def test_a_record_with_a_fault_gets_no_parts_list():
+    """It went out like any other, with a size that nobody can make (ADR-0036)."""
+    robot = {**arm(), "policy": {"categories": ["none"], "taxonomy_version": "v0.1"}}
+    robot["links"][0]["make"] = {"size_mm": {"x": -1, "y": 20, "z": 30}, "material": "petg"}
+    for flags in ((), ("--json",), ("--as-project",)):
+        answer = ask(robot, "manifest.py", "t", *flags)
+        assert (answer.returncode, answer.stdout) == (1, ""), (flags, answer)
+        first, _, fault, *_ = answer.stderr.splitlines()
+        assert first == "REFUSED: cannot list the parts of 't'.", answer
+        assert fault == ("  robot record: link 'base': make.size_mm.x is -1; it has to be more "
+                         "than 0"), answer
 
 
 def test_a_tool_on_a_missing_link_is_incomplete_and_not_a_crash():

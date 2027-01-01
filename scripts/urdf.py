@@ -18,7 +18,8 @@ document with `xml.etree` and an attribute that is not present imports as absent
 Where the format would have supplied a value, the citation says so. An `effort` or a
 `velocity` of 0 is absent too: the format's own schema puts a 0 where nobody gave one
 (ADR-0035). Links and joints that are no tree come in as they are, and a note says
-where (ADR-0008).
+where (ADR-0008). A text where the format has a number stops the import, and so does a
+file that is no XML or has no `<robot>` around it (ADR-0036).
 
 **Export refuses rather than defaults.** `urdfdom` will not parse a revolute or
 prismatic joint with no `limit`, and inside one, a missing `effort` or `velocity`
@@ -41,7 +42,8 @@ here the format can say "unknown", which it cannot for a limit (ADR-0033).
 **The tool is a link of its own in the file.** The format has no word for a tool, and
 without it a reader takes the end of the arm for the end of the tool. So the file has
 one link more than the record, fixed at the tool's offset to the link that carries it
-(ADR-0035). An import gives that link back as a link, and no tool.
+(ADR-0035). An import gives that link back as a link, and leaves open whether there is a
+tool (ADR-0036).
 
 Lengths convert at exactly one place: URDF is metres (REP-103), this repo is
 millimetres (ADR-0005). What a joint's own numbers mean depends on its type: a slide
@@ -75,11 +77,12 @@ def slugify(name: str) -> str:
     return slug or "unnamed"
 
 
-def floats(text: str | None, count: int = 3) -> list | None:
-    if text is None:
-        return None
-    parts = [float(p) for p in text.replace(",", " ").split()]
-    return parts if len(parts) == count else None
+class Unreadable(Exception):
+    """A file that no record can be made from. `places` has one text for each reason."""
+
+    def __init__(self, places: list[str]):
+        super().__init__("; ".join(places))
+        self.places = places
 
 
 # ------------------------------------------------------------------------ import
@@ -105,10 +108,35 @@ def says_something(name: str, value: float) -> bool:
 
 
 def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
-    tree = ET.parse(path)
-    root = tree.getroot()
+    """Returns (record, notes). Raises `Unreadable` for a file that is no XML, and for one that has
+    something else where the format has a number: no record can hold that, and one without it
+    would say something else than the file does (ADR-0036)."""
+    try:
+        root = ET.parse(path).getroot()
+    except OSError as exc:
+        raise Unreadable([f"it cannot be opened: {exc.strerror}"]) from None
+    except (ET.ParseError, LookupError, ValueError) as exc:
+        raise Unreadable([f"it cannot be read as XML: {exc}"]) from None
+    if root.tag != "robot":
+        raise Unreadable([f"its outermost element is <{root.tag}>, not <robot>"])
     notes: list[str] = []
     renames: dict[str, str] = {}
+    unreadable: list[str] = []
+
+    def numbers(element, field: str, part: str, count: int = 1, finite: bool = True):
+        """The numbers of an attribute. None where the file does not give it."""
+        text = None if element is None else element.get(field)
+        if text is None:
+            return None
+        try:
+            found = [float(piece) for piece in text.replace(",", " ").split()]
+        except ValueError:
+            found = []
+        if len(found) != count or finite and not all(map(math.isfinite, found)):
+            unreadable.append(f'{part}: <{element.tag} {field}="{text}"> has to be '
+                              f'{"a finite number" if count == 1 else "three finite numbers"}')
+            return [math.nan] * count       # nobody gets these: the import stops further down
+        return found
 
     def link_id(name: str) -> str:
         slug = slugify(name)
@@ -122,16 +150,15 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         link = {"link_id": link_id(name),
                 "source": {"citation": f"URDF import from {path.name}"}}
 
-        inertial = element.find("inertial")
-        mass = inertial.find("mass") if inertial is not None else None
-        if mass is not None and mass.get("value") is not None:
+        part, inertial = f"link '{link['link_id']}'", element.find("inertial")
+        mass = numbers(inertial.find("mass"), "value", part) if inertial is not None else None
+        if mass is not None:
             # URDF mass is kilograms (REP-103); this repo is grams.
-            link["mass_g"] = float(mass.get("value")) * 1000.0
+            link["mass_g"] = mass[0] * 1000.0
             # THE SAME RULE AS FOR A LIMIT. A missing origin is the link's own to urdfdom,
             # and a weight there does not load the joint that moves the link. Here it is
             # absent (ADR-0031).
-            origin = inertial.find("origin")
-            xyz = floats(origin.get("xyz")) if origin is not None else None
+            xyz = numbers(inertial.find("origin"), "xyz", part, 3)
             if xyz is not None:
                 link["center_of_mass_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
             elif link["mass_g"]:
@@ -163,6 +190,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         jid = slugify(name)
         if jid != name:
             renames[name] = jid
+        part = f"joint '{jid}'"
         # `or` is wrong on an Element: one with no children is falsy, so a present
         # <parent> would fall through to the fallback every time.
         parent_el, child_el = element.find("parent"), element.find("child")
@@ -176,26 +204,24 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         }
 
         origin = element.find("origin")
-        if origin is not None:
-            xyz = floats(origin.get("xyz"))
-            rpy = floats(origin.get("rpy"))
-            if xyz:
-                joint["origin"]["xyz_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
-            if rpy:
-                joint["origin"]["rpy_rad"] = dict(zip("rpy", rpy))
+        xyz, rpy = numbers(origin, "xyz", part, 3), numbers(origin, "rpy", part, 3)
+        if xyz:
+            joint["origin"]["xyz_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
+        if rpy:
+            joint["origin"]["rpy_rad"] = dict(zip("rpy", rpy))
 
         # THE AXIS RULE. urdfdom defaults a missing axis to (1,0,0) with a debug
         # log. Absent here means absent; if it was absent and the type needs one,
         # the fact that the FORMAT would have supplied it is recorded as the source.
-        axis = element.find("axis")
-        if axis is not None and (vec := floats(axis.get("xyz"))):
-            joint["axis"] = dict(zip("xyz", vec))
+        axis = numbers(element.find("axis"), "xyz", part, 3)
+        if axis:
+            joint["axis"] = dict(zip("xyz", axis))
         elif jtype in ("revolute", "continuous", "prismatic"):
             joint["axis"] = {"x": 1.0, "y": 0.0, "z": 0.0}
             joint["source"] = {"citation": f"URDF import from {path.name}; axis "
                                            f"DEFAULTED by the format, not stated by "
                                            f"the author"}
-            notes.append(f"joint '{jid}': no <axis> element. urdfdom would silently "
+            notes.append(f"joint '{jid}': no <axis xyz>. urdfdom would silently "
                          f"use (1,0,0); recorded as a format default, not a claim")
 
         # THE LIMIT RULE. A missing lower/upper is 0 to urdfdom. Here it is absent.
@@ -212,28 +238,28 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
                 endless.append(f"'{jid}'")
                 given = {name: text for name, text in given.items()
                          if name in ("effort", "velocity")}
-            elif jtype in validate.NEEDS_LIMITS_IN_URDF and gone:
+            # A number here that is not finite has a rule of its own below (ADR-0035).
+            value = {name: numbers(limit, name, part, finite=False)[0] for name in given}
+            if jtype in validate.NEEDS_LIMITS_IN_URDF and gone:
                 notes.append(
                     f"joint '{jid}': <limit> present with no {'/'.join(gone)}. urdfdom reads "
                     + ("this as a joint LOCKED AT ZERO" if len(gone) == 2 else "that as 0")
                     + "; imported as UNKNOWN, because the document does not distinguish them "
                       "(ADR-0007)")
-            elif jtype in validate.NEEDS_LIMITS_IN_URDF and (
-                    float(given["lower"]) == float(given["upper"]) == 0):
+            elif jtype in validate.NEEDS_LIMITS_IN_URDF and value["lower"] == value["upper"] == 0:
                 notes.append(
                     f"joint '{jid}': <limit> has lower and upper 0: imported as it stands, a "
                     f"joint that cannot move. urdfdom writes the same where nobody gave stops "
                     f"(ADR-0035)")
-            unknown = [name for name, text in given.items()
-                       if not says_something(name, float(text))]
+            unknown = [name for name in given if not says_something(name, value[name])]
             if unknown:
                 said = " ".join(f'{name}="{given[name]}"' for name in unknown)
                 notes.append(
                     f"joint '{jid}': <limit> has {said}: imported as UNKNOWN. Each has to be a "
                     f"finite number, and an effort or a velocity one above 0: a 0 is what the "
                     f"format's own schema puts where nobody gave one (ADR-0035)")
-            bounds = {own[name]: float(text) * in_record(jtype, name)
-                      for name, text in given.items() if name not in unknown}
+            bounds = {own[name]: value[name] * in_record(jtype, name)
+                      for name in given if name not in unknown}
             joint["limits"] = dict(
                 bounds, source={"citation": f"URDF import from {path.name}"}
             ) if bounds else None
@@ -250,10 +276,11 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             # Between a slide and an angle the multiplier has a length in it, and an absent
             # one is 1 m per radian there and 1 mm per radian here. So it is written out.
             ratio = in_record(jtype) / in_record(types.get(lead))
-            if mimic.get("multiplier") is not None or ratio != 1:
-                joint["mimic"]["multiplier"] = float(mimic.get("multiplier", 1)) * ratio
-            if mimic.get("offset") is not None:
-                joint["mimic"]["offset"] = float(mimic.get("offset")) * in_record(jtype)
+            multiplier, offset = (numbers(mimic, name, part) for name in ("multiplier", "offset"))
+            if multiplier or ratio != 1:
+                joint["mimic"]["multiplier"] = (multiplier or [1.0])[0] * ratio
+            if offset:
+                joint["mimic"]["offset"] = offset[0] * in_record(jtype)
 
         if element.find("safety_controller") is not None:
             notes.append(f"joint '{jid}': <safety_controller> soft limits present and "
@@ -261,6 +288,8 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
                          f"derivation is undecided (urdf-round-trip.md)")
         joints.append(joint)
 
+    if unreadable:
+        raise Unreadable(unreadable)
     if endless:
         notes.append(f"the stops of joint {', '.join(endless)}: not imported. A joint of type "
                      f"'continuous' turns without any; one that has them is 'revolute' "
@@ -279,16 +308,15 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         "base_link": roots[0] if roots else (links[0]["link_id"] if links else ""),
         "links": links,
         "joints": joints,
-        "tool": None,
         "measured_payload": None,
         "source": {"citation": f"URDF import from {path.name}"},
         "note": ("Imported from URDF. `kind` is a label and defaults to 'arm' — the "
-                 "format does not carry one. `tool` is null, which is a DECLARATION "
-                 "of no tool; if this mechanism has one, its offset must be stated, "
-                 "because a reach answer without it is meaningless (ADR-0003). Unless a link "
-                 "of the file stands for the tool already, as in one that ClawBot wrote: "
-                 "its joint has the offset then, and a second one would count it twice "
-                 "(ADR-0035)."),
+                 "format does not carry one. `tool` is left out, because the format has no "
+                 "word for that either: no position, reach or load is answered until the record "
+                 "says whether there is one (ADR-0036). Write the tool with its offset, or null "
+                 "for none. Null is right too where a link of the file stands for the tool "
+                 "already, as in one that ClawBot wrote: its joint has the offset, and a second "
+                 "one would count it twice (ADR-0035)."),
     }
     if len(roots) > 1:
         notes.append(f"{len(roots)} unparented links ({', '.join(roots)}); "
@@ -315,6 +343,9 @@ TOOL_JOINT = "tool_mount"
 REFUSED = ("Each line names what the record lacks, or what is wrong in it. That is no bug: URDF "
            "cannot say 'unknown' for a limit (ADR-0007). Fill in the sources, or keep the record "
            "and lose the export.")
+# Said with every import that stops.
+NOT_IMPORTED = ("No record was made. What cannot be read would be missing from it, and nothing in "
+                "it would say so (ADR-0036). Mend the file, and import it again.")
 
 
 def weights_left_out(robot: dict) -> list[str]:
@@ -503,7 +534,14 @@ def main() -> int:
         if not args.file.exists():
             print(f"no such file: {args.file}", file=sys.stderr)
             return 1
-        robot, notes = import_urdf(args.file, args.robot_id)
+        try:
+            robot, notes = import_urdf(args.file, args.robot_id)
+        except Unreadable as exc:
+            print(f"REFUSED: cannot import {args.file}.\n", file=sys.stderr)
+            for place in exc.places:
+                print(f"  {place}", file=sys.stderr)
+            print(f"\n{textwrap.fill(NOT_IMPORTED, 78)}", file=sys.stderr)
+            return 1
         print(json.dumps(robot, indent=2))
         for note in notes:
             print(f"note: {note}", file=sys.stderr)
@@ -513,13 +551,15 @@ def main() -> int:
                   f"or says something no robot can be.", file=sys.stderr)
         return 0
 
-    for path in sorted((ROOT / "data" / "robots").glob("*.json")):
-        robot = json.loads(path.read_text(encoding="utf-8"))
-        if robot.get("robot_id") == args.robot_id:
-            break
-    else:
+    try:
+        found = validate.the_one(ROOT / "data" / "robots", "robot_id", args.robot_id)
+    except validate.Unclear as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if found is None:
         print(f"no robot '{args.robot_id}' in data/robots/", file=sys.stderr)
         return 1
+    robot = found[1]
 
     xml, refusals = export_urdf(robot)
     if refusals:

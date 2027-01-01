@@ -130,7 +130,7 @@ def test_reach_passes_the_caveats_through_untouched():
     server = load()
     import kinematics as kin
     robot = {
-        "schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base",
+        "schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base", "tool": None,
         "links": [{"link_id": "base", "part_id": "m/x", "source": {"citation": "t"}},
                   {"link_id": "l", "part_id": "m/x", "source": {"citation": "t"}}],
         "joints": [{"joint_id": "j", "type": "revolute", "parent": "base", "child": "l",
@@ -213,7 +213,7 @@ def _one_joint(lower: float) -> str:
     """Enough of a record for these: a pose or a target is refused before anything is
     computed. What an answer reads has to be whole all the same (ADR-0034)."""
     cited = {"source": {"citation": "test fixture"}}
-    return json.dumps({"robot_id": "t", "base_link": "base", **cited,
+    return json.dumps({"robot_id": "t", "base_link": "base", "tool": None, **cited,
                        "links": [{"link_id": "base"}, {"link_id": "l"}], "joints": [
         {"joint_id": "j", "type": "revolute", "parent": "base", "child": "l", "origin": {},
          "axis": {"x": 0, "y": 0, "z": 1}, **cited,
@@ -356,9 +356,10 @@ def test_a_damaged_record_is_a_fault_not_a_refusal():
     with _only_robot(server, "{ not json"):
         try:
             server.describe_robot("t")
-        except json.JSONDecodeError:
+        except server.validate_lib.Unclear as exc:
+            assert not isinstance(exc, server.ToolError) and "invalid JSON" in str(exc)
             return
-    raise AssertionError("a record that is not JSON raised no JSONDecodeError")
+    raise AssertionError("a record that is not JSON raised no Unclear")
 
 
 def test_a_tool_on_a_missing_link_is_an_answer_not_an_error():
@@ -393,7 +394,7 @@ def test_several_ends_and_none_named_is_an_answer_not_an_error():
     """The caller asked well and the record is short of one field, so the answer names it."""
     server = load()
     cited = {"source": {"citation": "test fixture"}}
-    record = {"robot_id": "t", "base_link": "base", **cited,
+    record = {"robot_id": "t", "base_link": "base", "tool": None, **cited,
               "links": [{"link_id": link} for link in ("base", "left", "right")], "joints": [
         {"joint_id": f"j-{side}", "type": "fixed", "parent": "base", "child": side,
          "origin": {}, **cited} for side in ("left", "right")]}
@@ -411,7 +412,7 @@ def test_fk_answers_only_from_numbers_with_a_source():
     server = load()
 
     def ask(joint, tool):
-        record = {"robot_id": "t", "base_link": "base",
+        record = {"robot_id": "t", "base_link": "base", "tool": None,
                   "source": {"citation": "test fixture"},
                   "links": [{"link_id": "base"}, {"link_id": "l1"}],
                   "joints": [{"joint_id": "j1", "type": "fixed", "parent": "base",
@@ -434,7 +435,8 @@ def test_a_project_is_emitted_only_from_sizes_with_a_source():
     server = load()
 
     def ask(citation, as_project=True):
-        record = {"robot_id": "t", "base_link": "base",
+        record = {"robot_id": "t", "kind": "arm", "base_link": "base", "tool": None, "joints": [],
+                  "source": {"citation": "test fixture"},
                   "links": [{"link_id": "base", "source": {"citation": citation},
                              "make": {"size_mm": {"x": 1, "y": 2, "z": 3},
                                       "material": "petg"}}],
@@ -446,10 +448,55 @@ def test_a_project_is_emitted_only_from_sizes_with_a_source():
     answer = ask("TODO(source)")
     assert answer["verdict"] == "refused" and "link 'base'" in answer["detail"]
     assert "openbuildcore_project" not in answer
-    # The plain bill of parts is ungated, so the size goes out there and says what it is.
+    # The plain bill of parts is not held back for it: there the size says what it is.
     plain = ask("TODO(source)", as_project=False)
     assert plain == answer["manifest"]
     assert plain["make"][0]["size_is_placeholder"] and "link 'base'" in plain["warnings"][0]
+
+
+def test_a_record_with_a_fault_gives_no_bill_of_parts():
+    """ADR-0036. An assistant got a list without the part at fault, and no word about it."""
+    server = load()
+    record = {"robot_id": "t", "kind": "arm", "base_link": "base", "tool": None, "joints": [],
+              "links": [{"link_id": "base"}], "source": {"citation": "test fixture"},
+              "policy": {"categories": ["none"], "taxonomy_version": "v0.1"}}
+    for as_project in (False, True):
+        with _only_robot(server, json.dumps(record)):
+            answer = server.bill_of_parts("t", as_project=as_project)
+        [fault] = answer.pop("refusals")
+        assert fault.startswith("robot record: link 'base' declares 0 of"), fault
+        assert answer == {"verdict": "refused", "detail": server.manifest_lib.NO_LIST}
+
+
+def test_a_robot_that_two_files_describe_gets_no_answer():
+    """The first of the two was taken, without a word. It stays the fault it is, and is not put
+    down to the caller."""
+    server = load()
+    with _only_robot(server, json.dumps({"robot_id": "t"})):
+        robots = server.ROOT / "data" / "robots"
+        (robots / "u.json").write_text((robots / "t.json").read_text(encoding="utf-8"),
+                                       encoding="utf-8")
+        for tool in server.describe_robot, server.bill_of_parts:
+            try:
+                tool("t")
+            except server.validate_lib.Unclear as exc:
+                assert "t.json and u.json: each is the record of robot 't'" in str(exc)
+                assert not isinstance(exc, server.ToolError)
+            else:
+                raise AssertionError(f"{tool.__name__} answered")
+
+
+def test_a_list_does_not_leave_out_a_file_that_it_cannot_read():
+    """It would look complete."""
+    server = load()
+    with _only_robot(server, "[]", actuators="[]"):
+        for listed in server.list_robots, server.list_actuators:
+            try:
+                answer = listed()
+            except server.validate_lib.Unclear as exc:
+                assert str(exc).startswith("t.json: "), exc
+            else:
+                raise AssertionError(f"{listed.__name__} answered {answer}")
 
 
 def test_validate_reports_a_joint_whose_actuator_has_no_record():
@@ -458,6 +505,7 @@ def test_validate_reports_a_joint_whose_actuator_has_no_record():
     server = load()
     cited = {"source": {"citation": "test fixture"}}
     robot = {"schema_version": 0, "robot_id": "t", "kind": "arm", "base_link": "base", **cited,
+             "tool": None,
              "links": [{"link_id": "base", "part_id": "m/x", **cited},
                        {"link_id": "l1", "part_id": "m/x", **cited}],
              "joints": [{"joint_id": "j1", "type": "revolute", "parent": "base", "child": "l1",

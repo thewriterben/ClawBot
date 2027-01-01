@@ -16,8 +16,11 @@ whole platform is built to refuse.
 from __future__ import annotations
 
 import json
+import math
 import sys
+import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import manifest  # noqa: E402
@@ -54,7 +57,7 @@ def fixture_robot() -> dict:
         "make": "Fixture",
         "model": "Mk I",
         "kind": "arm",
-        "base_link": "base",
+        "base_link": "base", "tool": None,
         "links": [
             {"link_id": "base", "make": {"size_mm": {"x": 80, "y": 80, "z": 20},
                                          "material": "petg"}, "source": SRC},
@@ -299,6 +302,116 @@ def test_a_project_has_to_pass_both_gates():
     assert "regulated.medical" in manifest.check_project(declared("regulated.medical"))[0]
 
 
+def refusal(robot, assembly=None, harness=None) -> list[str]:
+    """Why no list was made."""
+    try:
+        listed = manifest.build_manifest(robot, assembly, harness)
+    except manifest.FaultyRecord as exc:
+        return exc.faults
+    raise AssertionError(f"a list was made: {listed}")
+
+
+def test_no_list_is_made_from_a_record_with_a_fault():
+    """ADR-0036. A part was left out, counted twice, or listed with a size that nobody can make,
+    and the list looked like any other."""
+    def size(**sides):
+        return lambda robot, steps: robot["links"][0]["make"]["size_mm"].update(sides)
+
+    for change, words in (
+            (lambda robot, steps: robot["links"][0].pop("source"),
+             "robot record: link 'base' make.size_mm: no source; a physical claim needs"),
+            (size(x=-1), "robot record: link 'base': make.size_mm.x is -1; it has to be more than"),
+            (size(y=math.nan), "robot record: link 'base': make.size_mm.y is NaN"),
+            (lambda robot, steps: robot["links"][0]["make"].pop("size_mm"),
+             "robot record: link 'base': missing required field 'make.size_mm'"),
+            (lambda robot, steps: robot["links"][0].update(colour="red"),
+             "robot record: link 'base': unknown field 'colour'"),
+            (lambda robot, steps: robot["links"][1].pop("part_id"),
+             "robot record: link 'upper-arm' declares 0 of part_id/make/provenance_ref"),
+            (lambda robot, steps: robot["links"][1].update(make=robot["links"][0]["make"]),
+             "robot record: link 'upper-arm' declares 2 of part_id/make/provenance_ref"),
+            (lambda robot, steps: robot["links"].append(robot["links"][0]),
+             "robot record: duplicate link_id 'base'"),
+            (lambda robot, steps: steps.pop("source"),
+             "assembly record: missing required field 'source'"),
+            (lambda robot, steps: steps["steps"].append(steps["steps"][0]),
+             "assembly record: step_id 'mount' is the name of more than one step"),
+            (lambda robot, steps: steps["steps"][0]["fasteners"][0].pop("part_id"),
+             "assembly record: step 'mount': fastener needs exactly one of part_id or spec"),
+            (lambda robot, steps: steps["steps"][0]["fasteners"][0].update(spec="M3"),
+             "assembly record: step 'mount': fastener needs exactly one of part_id or spec")):
+        robot, steps = fixture_robot(), fixture_assembly()
+        change(robot, steps)
+        [fault] = refusal(robot, steps)
+        assert fault.startswith(words), fault
+    loom = {"harness_id": "h", "robot_id": "seam-fixture", "controller": 5, "source": SRC}
+    [fault] = refusal(fixture_robot(), None, loom)
+    assert fault.startswith("harness record: controller is 5"), fault
+    # Every one is named, not only the first.
+    robot, steps = fixture_robot(), fixture_assembly()
+    robot["links"][0]["make"]["size_mm"]["x"] = -1
+    robot["links"][0].pop("source")
+    steps["steps"][0]["fasteners"][0].update(spec="M3")
+    assert len(refusal(robot, steps)) == 3, refusal(robot, steps)
+
+
+def test_a_fault_that_no_list_reads_stops_none():
+    loom = {"harness_id": "h", "robot_id": "seam-fixture", "routing": 5, "source": SRC}
+    silent = fixture_robot()
+    del silent["tool"]
+    for robot in {**fixture_robot(), "tool": "gripper"}, silent:
+        assert manifest.build_manifest(robot, fixture_assembly(), loom) == built()
+
+
+def test_each_part_that_a_list_reads_is_checked():
+    """One value that cannot stand there, in one part after the other. The parts are written out
+    here, because a part that the script forgets would be forgotten in its own list as well."""
+    servo = {"actuator_id": "servo", "type": "hobby-servo", "part_id": "m/servo", "source": SRC}
+    loom = {"harness_id": "h", "robot_id": "seam-fixture", "controller": None, "source": SRC}
+    for kind, fields in (
+            ("robot", ("robot_id", "kind", "make", "model", "base_link", "links", "joints",
+                       "policy", "source")),
+            ("assembly", ("robot_id", "steps", "source")),
+            ("harness", ("robot_id", "controller", "source")),
+            ("actuator", ("part_id", "source"))):
+        for field in fields:
+            records = {"robot": fixture_robot(), "assembly": fixture_assembly(),
+                       "harness": dict(loom), "actuator": dict(servo)}
+            records["robot"]["joints"][0]["actuator_id"] = "servo"
+            records[kind][field] = 5
+            with mock.patch.object(manifest, "load", return_value=records["actuator"]):
+                said = refusal(records["robot"], records["assembly"], records["harness"])
+            assert any(f"{field} is 5" in fault for fault in said), (kind, field, said)
+
+
+def test_the_record_of_a_motor_is_asked_as_well():
+    """Its part_id goes into the list, so it has to be one, from one record."""
+    servo = {"actuator_id": "servo", "type": "hobby-servo", "part_id": "m/servo", "source": SRC}
+    robot = fixture_robot()
+    robot["joints"][0]["actuator_id"] = "servo"
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(manifest, "ROOT", Path(folder)):
+        motors = Path(folder) / "data" / "actuators"
+        motors.mkdir(parents=True)
+
+        def put(name, record):
+            (motors / name).write_text(json.dumps(record), encoding="utf-8")
+
+        put("b.json", servo)
+        put("c.json", [])
+        assert {"part_id": "m/servo", "qty": 1} in manifest.build_manifest(robot, None, None)["buy"]
+        put("b.json", {**servo, "part_id": 5})
+        [fault] = refusal(robot)
+        assert fault.startswith("actuator record 'servo': part_id is 5"), fault
+        put("b.json", servo)
+        put("c.json", servo)
+        [fault] = refusal(robot)
+        assert fault.startswith("actuator record b.json and c.json: each is the record of"), fault
+        (motors / "b.json").unlink()
+        put("c.json", [])
+        [fault] = refusal(robot)
+        assert fault.startswith("actuator record c.json: ") and "actuator 'servo'" in fault, fault
+
+
 def test_the_plain_list_says_which_size_is_still_a_placeholder():
     """Neither gate holds this list back, and it gave a size nobody has measured like any
     other. The size stays in it, because that is the state of the record."""
@@ -307,11 +420,14 @@ def test_the_plain_list_says_which_size_is_still_a_placeholder():
             ([SRC], SRC, [None], None),
             ([placeholder], SRC, [True], "link 'base'"),
             ([SRC], placeholder, [None], "joint 'shoulder'"),
-            # `validate` faults two links under one id. Here the source of the one must
-            # still not pass for the source of the other.
-            ([SRC, placeholder], SRC, [None, True], "link 'base'")):
+            # Two parts of one size: the source of the one does not pass for the other's.
+            ([SRC, placeholder], SRC, [None, True], "link 'base-2'")):
         robot = fixture_robot()
-        robot["links"][:1] = [{**robot["links"][0], "source": source} for source in links]
+        names = ["base", "base-2"][:len(links)]
+        robot["links"][:1] = [{**robot["links"][0], "link_id": name, "source": source}
+                              for name, source in zip(names, links)]
+        robot["joints"] += [{"joint_id": "plate", "type": "fixed", "parent": "base",
+                             "child": name, "origin": {}, "source": SRC} for name in names[1:]]
         robot["joints"][0]["source"] = joint
         listed = manifest.build_manifest(robot, None, None)
         assert [made.get("size_is_placeholder") for made in listed["make"]] == marks

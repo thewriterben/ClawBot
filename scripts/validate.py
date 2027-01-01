@@ -286,13 +286,16 @@ def reached_from(base, joints: list[dict]) -> set:
     return reached
 
 
+def used_twice(entries, field: str) -> list[str]:
+    """Each name that more than one of these entries has in `field`."""
+    times = Counter(entry.get(field) for entry in entries or [])
+    return [name for name, n in times.items() if n > 1 and name is not None]
+
+
 def doubles(robot: dict) -> list[tuple[str, str]]:
     """("link" or "joint", the name) for each name that two links or two joints share."""
-    found = []
-    for word in ("link", "joint"):
-        named = Counter(entry.get(f"{word}_id") for entry in robot.get(f"{word}s", []))
-        found += [(word, name) for name, times in named.items() if times > 1 and name is not None]
-    return found
+    return [(word, name) for word in ("link", "joint")
+            for name in used_twice(robot.get(f"{word}s"), f"{word}_id")]
 
 
 def tree_faults(robot: dict) -> list[tuple[str, str]]:
@@ -389,6 +392,31 @@ def unsourced(robot: dict) -> list[str]:
                     if joint.get("limits") and joint["limits"].get("source") is None]
 
 
+def unsourced_sizes(robot: dict) -> list[str]:
+    """The sizes of made parts that have no source. `unsourced` leaves them out, because only a
+    list of parts reads a size: no pose, reach or load depends on one (ADR-0028)."""
+    return [f"link '{link['link_id']}' make.size_mm" for link in robot.get("links") or []
+            if link.get("make") and link.get("source") is None]
+
+
+def part_faults(robot: dict) -> list[str]:
+    """What to say of each link that does not say what it is, or says it twice (ADR-0006)."""
+    found = []
+    for link in robot.get("links") or []:
+        kinds = [kind for kind in ("part_id", "make", "provenance_ref") if link.get(kind)]
+        if len(kinds) != 1:
+            found.append(f"link '{link['link_id']}' declares {len(kinds)} of "
+                         f"part_id/make/provenance_ref; exactly one is required (ADR-0006)")
+    return found
+
+
+def fastener_faults(step: dict) -> list[str]:
+    """What to say of each fastener of a step that does not say what it is, or says it twice."""
+    return ["fastener needs exactly one of part_id or spec"
+            for fastener in step.get("fasteners") or []
+            if bool(fastener.get("part_id")) == bool(fastener.get("spec"))]
+
+
 # The lists whose entries have a name: what a message calls an entry, and where its name is.
 NAMED = {"links": ("link", "link_id"), "joints": ("joint", "joint_id"),
          "steps": ("step", "step_id"), "channels": ("channel for", "joint_id"),
@@ -436,7 +464,7 @@ def in_degrees(value) -> str:
     return f"If this is degrees, it is {math.radians(value):.4f} rad"
 
 
-def check_rad(report: Report, where: str, field: str, value, most: int = 12) -> None:
+def check_rad(report: Report, where: str, field: str, value, most: float = 12) -> None:
     """The case that ADR-0005's range check cannot catch. The schemas hold the bounds, and `most`
     is the largest whole number that they let through for this field.
 
@@ -450,6 +478,13 @@ def check_rad(report: Report, where: str, field: str, value, most: int = 12) -> 
             f"In range, so not refused — but if degrees were meant this is the error "
             f"ADR-0005's range check cannot catch",
         )
+
+
+def check_rpy(report: Report, where: str, field: str, transform: dict | None) -> None:
+    """The three angles of a transform, if it has any."""
+    angles = (transform or {}).get("rpy_rad") or {}
+    for k in ("r", "p", "y"):
+        check_rad(report, where, f"{field}.rpy_rad.{k}", angles.get(k), most=6)
 
 
 # ------------------------------------------------------------------------- schemas
@@ -506,6 +541,8 @@ WHY = {
     **dict.fromkeys([("type", field) for field in BY_VOLTAGE],
                     ". Torque against voltage is a curve and one point on it is not the figure "
                     "(ADR-0014)"),
+    ("required", "tool"): ". Nobody has said whether this robot has one; null says that it has "
+                          "none (ADR-0036)",
     ("required", "tool.offset"): ". Where a tool ends is unknown until somebody says it; {} says "
                                  "that it ends at the link's own frame (ADR-0003)",
     ("required", "at_volts"): "; a torque or speed figure without its supply voltage is not a "
@@ -619,6 +656,8 @@ def record_in(path: Path) -> tuple[dict | None, str]:
     """The record in a file, or None and why there is none in it."""
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, f"it cannot be opened: {exc.strerror}"
     except UnicodeDecodeError as exc:
         return None, f"not UTF-8 text: {exc}"
     except RecursionError:
@@ -628,6 +667,56 @@ def record_in(path: Path) -> tuple[dict | None, str]:
     if not isinstance(record, dict):
         return None, f"the record is {shown(record)}; it has to be an object"
     return record, ""
+
+
+class Unclear(Exception):
+    """Which file has the record of a name cannot be said, and why not (ADR-0036)."""
+
+    def __init__(self, file: str, why: str):
+        super().__init__(f"{file}: {why}")
+        self.file = file
+        self.why = why
+
+
+def named(folder: Path, field: str) -> tuple[list, list]:
+    """The records in a folder as (file, record), and the files that do not say which record they
+    are, as (file, why). `field` is where this kind of record has its name."""
+    found, nameless = [], []
+    for path in sorted(folder.glob("*.json")):
+        record, why = record_in(path)
+        if record is not None and not isinstance(record.get(field), str):
+            record, why = None, f"it has no {field} that is a name"
+        if record is None:
+            nameless.append((path.name, why))
+        else:
+            found.append((path.name, record))
+    return found, nameless
+
+
+def doubled(found: list, field: str) -> list[Unclear]:
+    """What to say of each name that several of these records have, given as (file, record)."""
+    kind = field.removesuffix("_id")
+    return [Unclear(" and ".join(file for file, record in found if record[field] == name),
+                    f"each is the record of {kind} '{name}', and nothing says which one is meant "
+                    f"(ADR-0036)")
+            for name in used_twice([record for _, record in found], field)]
+
+
+def the_one(folder: Path, field: str, name: str) -> tuple[str, dict] | None:
+    """(file, record) of the record with this name. None where every file has another one.
+
+    Raises `Unclear` where several files have it, and where none has it and one of them does not
+    say which record it is. A file like that is no reason to doubt a record that another file
+    has."""
+    found, nameless = named(folder, field)
+    found = [(file, record) for file, record in found if record[field] == name]
+    for unclear in doubled(found, field):
+        raise unclear
+    if nameless and not found:
+        file, why = nameless[0]
+        raise Unclear(file, f"{why}. It may be the one of {field.removesuffix('_id')} '{name}', "
+                            f"which no other file describes (ADR-0034)")
+    return found[0] if found else None
 
 
 def in_another_unit(robot: dict) -> set:
@@ -721,17 +810,9 @@ def check_robot(path: Path, report: Report) -> dict | None:
                            "declaration on your behalf (ADR-0019)")
 
     # ---- links: exactly one kind (ADR-0006)
-    links: dict[str, dict] = {}
-    for link in robot["links"]:
-        lid = link["link_id"]
-        links[lid] = link
-        kinds = [k for k in ("part_id", "make", "provenance_ref") if link.get(k)]
-        if len(kinds) != 1:
-            report.fail(
-                where,
-                f"link '{lid}' declares {len(kinds)} of part_id/make/provenance_ref; "
-                f"exactly one is required (ADR-0006)",
-            )
+    links = {link["link_id"]: link for link in robot["links"]}
+    for fault in part_faults(robot):
+        report.fail(where, fault)
 
     base = robot.get("base_link")
     for jid, fault in tree_faults(robot):
@@ -742,9 +823,10 @@ def check_robot(path: Path, report: Report) -> dict | None:
     attached = (robot.get("tool") or {}).get("attached_to")
     if attached is not None and attached not in links:
         report.fail(where, f"tool.attached_to '{attached}' is not a declared link")
+    check_rpy(report, where, "tool.offset", (robot.get("tool") or {}).get("offset"))
 
     # A weight left out is no fault here: `hold` says so, when a load is asked for.
-    for what in unsourced(robot):
+    for what in unsourced(robot) + unsourced_sizes(robot):
         report.fail(where, f"{what} has no source; a physical claim needs a citation")
 
     # ---- joints
@@ -781,10 +863,7 @@ def check_robot(path: Path, report: Report) -> dict | None:
                     f"joint, and URDF export refuses (ADR-0003, ADR-0007)",
                 )
 
-        if joint["origin"].get("rpy_rad"):
-            for k in ("r", "p", "y"):
-                check_rad(report, jwhere, f"origin.rpy_rad.{k}", joint["origin"]["rpy_rad"][k],
-                          most=6)
+        check_rpy(report, jwhere, "origin", joint["origin"])
 
     # ---- mimic (ADR-0008)
     for jid, fault in mimic_faults(robot):
@@ -948,6 +1027,7 @@ def check_actuator(path: Path, report: Report) -> str | None:
         report.fail(where, f"travel.{words}")
 
     gearbox = act.get("gearbox") or {}
+    check_rad(report, where, "gearbox.backlash_rad", gearbox.get("backlash_rad"), most=math.inf)
     if gearbox.get("backlash_rad") == 0:
         report.warn(where, "gearbox.backlash_rad is 0 — absent means UNKNOWN; a "
                            "measured zero is extraordinary and needs its method")
@@ -1048,20 +1128,24 @@ def check_assembly(path: Path, report: Report, robots: dict) -> None:
         report.warn(where, f"robot_id '{asm.get('robot_id')}' has no complete record in "
                            f"data/robots/, so this file was not checked against it")
 
-    steps = {s.get("step_id"): s for s in asm.get("steps", [])}
-    for sid, step in steps.items():
-        swhere = f"{where} step '{sid}'"
+    steps = asm.get("steps") or []
+    for sid in used_twice(steps, "step_id"):
+        report.fail(where, f"step_id '{sid}' is the name of more than one step, so a depends_on "
+                           f"with this name does not say which one comes first (ADR-0011)")
+    waits_for: dict[str, list[str]] = {step["step_id"]: [] for step in steps}
+    for step in steps:
+        swhere = f"{where} step '{step['step_id']}'"
+        waits_for[step["step_id"]] += step.get("depends_on") or []
         for dep in step.get("depends_on") or []:
-            if dep not in steps:
+            if dep not in waits_for:
                 report.fail(swhere, f"depends_on '{dep}', which is not a step")
         if model:
             for lid in step.get("joins") or []:
                 if lid not in model["links"]:
                     report.fail(swhere, f"joins link '{lid}', not in the robot record")
+        for fault in fastener_faults(step):
+            report.fail(swhere, fault)
         for f in step.get("fasteners") or []:
-            kinds = [k for k in ("part_id", "spec") if f.get(k)]
-            if len(kinds) != 1:
-                report.fail(swhere, "fastener needs exactly one of part_id or spec")
             if not f.get("torque_nm") and step.get("irreversible"):
                 report.warn(swhere, "irreversible step with an untorqued fastener — "
                                     "absent means UNKNOWN, not hand tight (ADR-0011)")
@@ -1075,13 +1159,13 @@ def check_assembly(path: Path, report: Report, robots: dict) -> None:
         if state.get(sid) == 2:
             return True
         state[sid] = 1
-        for dep in steps.get(sid, {}).get("depends_on") or []:
-            if dep in steps and not visit(dep):
+        for dep in waits_for[sid]:
+            if dep in waits_for and not visit(dep):
                 return False
         state[sid] = 2
         return True
 
-    for sid in steps:
+    for sid in waits_for:
         if not visit(sid):
             report.fail(where, f"step dependency cycle involving '{sid}' (ADR-0011)")
             break
@@ -1133,6 +1217,9 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
             report.warn(cwhere, "inverted not declared — the most common reason a "
                                 "correct model drives a mechanism into its end stop")
 
+    for rid in used_twice(h.get("routing"), "run_id"):
+        report.fail(where, f"run_id '{rid}' is the name of more than one cable run, so a message "
+                           f"about it does not say which one is meant (ADR-0012)")
     for run in h.get("routing") or []:
         rwhere = f"{where} run '{run.get('run_id')}'"
         crossed = run.get("crosses") or []
@@ -1188,6 +1275,9 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
         for path in files:
             check(path)
         counts[kind] = len(files)
+        field = f"{kind}_id"
+        for unclear in doubled(named(data / directory, field)[0], field):
+            report.fail(unclear.file, unclear.why)
 
     def robot_in(path: Path) -> None:
         model = check_robot(path, report)

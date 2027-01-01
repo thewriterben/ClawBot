@@ -2,7 +2,7 @@
 
 Describe a robot once — links, joints, actuators, and where every number came from. Then ask what it can actually reach, and what it can actually hold there.
 
-**Status:** pre-alpha. Four schemas, thirty-five ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **528 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
+**Status:** pre-alpha. Four schemas, thirty-six ADRs, seven scripts, an MCP surface, a zero-dependency Rust binding, **561 Python tests and 38 Rust tests**, all run by CI, and a knowledge base whose robotics half is no longer empty. `data/` holds four real records, and not one of them can size a mechanism. The Dynamixel XM430-W350 comes from a vendor that **names** the stall/continuous distinction and then publishes only stall. The TowerPro MG90S comes from one that does not name it at all — and whose two own documents disagree about the servo's body length by 7 mm. The third is the servo actually on the bench: an unbranded clone with **no torque figure of any kind**, because no datasheet describes it (ADR-0024), which is a stronger refusal than either — not that a vendor published only stall, but that there is no vendor. The first robot record is a two-DOF pan-tilt built on that MG90S, and it was **written before the mechanism was built** — deliberately. Its structure and actuator wiring are real; every dimension is a `TODO(source)` placeholder and both joints carry `limits: null`. So `kinematics reach` answers `incomplete` and names joint `pan`, `affordance` binds on reach and refuses, and URDF export refuses both joints by name. `validate.py` is therefore the build checklist rather than a post-hoc audit — it says what is still owed instead of letting a missing number pass as a zero. A described-from-memory arm is exactly the invented data the schema exists to refuse; a declared-and-blocked one is not the same thing.
 
 ```
 python scripts/validate.py                     # departures from the schema, uncited claims, non-trees
@@ -94,6 +94,10 @@ for where that is in the world (ADR-0009). A joint that slides can be described 
 a force holds it, and `hold` works out torques. It names that joint and answers `incomplete`,
 unless a joint that turns is already overloaded (ADR-0025).
 
+A robot record also says whether there is a tool: `tool` has its offset, or `null` for none.
+Where that line is missing, nobody has said so. Then `fk`, `reach`, `hold` and `affordance`
+answer `incomplete`, and the URDF export writes no file (ADR-0036).
+
 `hold` has to know where each weight sits, because the same weight pulls harder the further out
 it is. A link or a tool with a `mass_g` above zero gives its `center_of_mass_mm` too, and without
 it the answer is `incomplete`. The payload counts at the tool point. When one motor moves several
@@ -102,7 +106,7 @@ loads of them all (ADR-0031).
 
 Every record needs a `source.citation`, the same gate the reference registry uses. A joint limit is a physical claim about hardware. `TODO(source)` marks a value that nobody has looked up yet: no derived answer uses it, and one that needed it says so (ADR-0028).
 
-`validate.py` holds every record against its schema. The scripts that answer ask the same about the parts they read, so a fault there gives `incomplete` and the name of the fault, not a number. The URDF export writes no file then (ADR-0034).
+`validate.py` holds every record against its schema. The scripts that answer ask the same about the parts they read, so a fault there gives `incomplete` and the name of the fault, not a number. The URDF export writes no file then (ADR-0034). No list of parts and no Rust binding is made from a record with a fault in what they read, and a name that two files hold gets no answer at all (ADR-0036).
 
 ## The rules with teeth
 
@@ -162,7 +166,7 @@ The robotics half of the wiki is deliberately empty. Writing kinematics pages fr
 - **Not a motion planner.** Collision-free trajectories are a solved problem with mature implementations; ClawBot describes the robot they plan for.
 - **Not a runtime.** Nothing here actuates anything. Commanding a physical robot is Oh-Ben-Claw's embodied stack, behind its Track 0 safety gate.
 - **Not a parts database.** Facts about servos and bearings belong in OpenPartsCore with citations.
-- **Not a URDF replacement.** URDF is the interchange format and ClawBot should read and write it. The difference is provenance: URDF has nowhere to record where a joint limit came from. It has no word for a tool either, so the export writes one as a link of its own (ADR-0035).
+- **Not a URDF replacement.** URDF is the interchange format and ClawBot should read and write it. The difference is provenance: URDF has nowhere to record where a joint limit came from. It has no word for a tool either, so the export writes one as a link of its own (ADR-0035), and an imported record has to be told whether there is one (ADR-0036).
 
 ## License
 
