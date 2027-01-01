@@ -1,5 +1,5 @@
-"""Which link carries the tool when a robot has more than one end, or none. Known answers
-throughout."""
+"""Whether a robot has a tool, and which link carries it when there is more than one end, or none.
+Known answers throughout."""
 import sys
 from pathlib import Path
 
@@ -8,8 +8,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import affordance  # noqa: E402
 import kinematics as kin  # noqa: E402
+import urdf  # noqa: E402
 from test_kinematics import SRC, planar_arm  # noqa: E402
-from test_validate import run, warns  # noqa: E402
+from test_validate import refuses, run, warns  # noqa: E402
 
 PROBE = {"tool_id": "probe", "offset": {"xyz_mm": {"x": 100, "y": 0, "z": 0}},
          "mass_g": 0, "source": SRC}
@@ -55,6 +56,23 @@ def answers(record):
             kin.reach_verdict(record, (0, 0, 0), 1.0, 10, 0),
             kin.hold_verdict(record, {}, 1000),
             affordance.affordance(record, (0, 0, 0), 1000, 1.0, 10, 0)]
+
+
+def test_a_record_that_says_nothing_about_a_tool_is_incomplete():
+    """Null says that there is none. Left out, a bare arm would be answered for, and the gripper
+    that nobody mentioned has a length and a weight (ADR-0036)."""
+    record = planar_arm(tool=False)
+    assert kin.fk_verdict(record, {})["tool_mm"] == [100, 0, 0]
+    assert "tool" not in [answer.get("missing") for answer in answers(record)]
+    assert run("robot", record).failures == []
+    del record["tool"]
+    words = ("missing required field 'tool'. Nobody has said whether this robot has one; null "
+             "says that it has none (ADR-0036)")
+    for answer in answers(record):
+        assert (answer["verdict"], answer["missing"]) == ("incomplete", "tool")
+        assert answer["detail"] == words and "tool_mm" not in answer
+    assert refuses(run("robot", record), words)
+    assert urdf.export_urdf(record) == (None, [words])
 
 
 def test_two_ends_and_none_named_is_incomplete():

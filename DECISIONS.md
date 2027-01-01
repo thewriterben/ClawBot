@@ -1697,6 +1697,8 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 
 **Consequences.** The robot record in `data/` has no limits, no weight and no tool, so nothing changes for it. A robot that was imported from URDF with a joint that slides can have a force in `effort_nm`, and `validate.py` refuses it now: import the file again. The Rust `JointLimits` has the two new fields, and `HarnessTravelLimit` has the stops of a joint that slides, which the binding left out without a word. A caller that builds one of them by hand has to give them.
 
+---
+
 ## ADR-0033 - A URDF file gets no weight without its inertia
 
 **Date:** 2026-12-30
@@ -1731,7 +1733,7 @@ The `multiplier` of a `mimic` between a joint that slides and one that turns has
 ## ADR-0034 - No answer over a record that is not what its schema says
 
 **Date:** 2026-12-31
-**Status:** accepted (completes ADR-0028, which stops an answer over a placeholder; widens what ADR-0031 says about two joints of one name)
+**Status:** accepted (completes ADR-0028, which stops an answer over a placeholder; widens what ADR-0031 says about two joints of one name. ADR-0036 decides the two things that this one leaves open)
 
 **Context.** `validate.py` did not read the schemas. It had a list of checks of its own, and what the list lacked nobody checked: a field name that no schema knows, limits on a joint that never moves, a `NaN` in an origin. The scripts that answer asked it only about single things, such as a placeholder or the unit of a joint (ADR-0028, ADR-0032). So `fk` gave a place over a joint that leads to a link nobody declared, and `reach` could call a target reachable over it. A harness file that held a list ended `fk`, `reach` and `hold` in a traceback.
 
@@ -1760,8 +1762,8 @@ A fault in a part that the answer does not read does not stop it.
 
 **What this does not settle.**
 
-- Two steps of an assembly with one `step_id`, and two cable runs with one `run_id`. Nothing reports them.
-- The list of parts. `manifest.py` asks about placeholders, and about nothing else.
+- Two steps of an assembly with one `step_id`, and two cable runs with one `run_id`. Nothing reports them. ADR-0036 decides it.
+- The list of parts. `manifest.py` asks about placeholders, and about nothing else. ADR-0036 decides it.
 
 **Consequences.** No answer about the robot in `data/` changes. A `mass_g` of `null` is refused now: leave the field out. One stop of a joint without the other gets a warning, because the other one is unknown. A cable across a joint that never moves has no travel to limit, so nobody asks for one, and the answers no longer carry a caveat about it. Four of our own test records had a field that the schema refuses, and nobody had noticed.
 
@@ -1770,7 +1772,7 @@ A fault in a part that the answer does not read does not stop it.
 ## ADR-0035 - The tool is a link of its own in a URDF file, and a 0 there can mean that nobody said
 
 **Date:** 2026-12-31
-**Status:** accepted (completes ADR-0007; replaces what ADR-0033 says about the tool)
+**Status:** accepted (completes ADR-0007; replaces what ADR-0033 says about the tool. Since ADR-0036 an import leaves open whether there is a tool)
 
 **Context.** URDF has no word for a tool. An export left it out, and said so only where the tool had a weight. So the file ended where the arm ends, not where the tool does, and nothing in it said that. An export also dropped the torque and the speed of a joint that turns without stops, without a word. In the other direction, an import took `effort="0" velocity="0"` for numbers that somebody gave, and kept the stops of a joint that has none.
 
@@ -1799,7 +1801,47 @@ The sources were read on 2026-12-30, the one of ROS-Industrial on 2026-12-31. No
 
 **What this does not settle.**
 
-- An import does not know the tool again. A record that was exported and imported has one link and one joint more, and no tool. The note about the missing tool says that a link may stand for it already, because a second offset would count it twice.
+- An import does not know the tool again. A record that was exported and imported has one link and one joint more, and no tool. The note about the missing tool says that a link may stand for it already, because a second offset would count it twice. Since ADR-0036 the record then says nothing about a tool, and needs that line before anything is answered about it.
 - What ADR-0033 says about a link without a weight holds for the tool's link as well: PyBullet counts it as 1 kg.
 
 **Consequences.** The robot in `data/` has no tool, and its export is still refused for its joints. An import turns `tool_mount` into `tool-mount`, with a note, as it does with every name that an id cannot be.
+
+---
+
+## ADR-0036 - One record for each name, no list of parts from a record with a fault, and a record says whether there is a tool
+
+**Date:** 2026-12-31
+**Status:** accepted (completes ADR-0034; replaces what ADR-0035 says about the tool of an imported robot)
+
+**Context.** Since ADR-0034 an answer asks whether the record is what its schema says. In some places ClawBot still went on as if nothing were wrong, or ended in a traceback that named no record. The examples come from trial robots that describe no hardware.
+
+- Two files can hold a record of the same name. Every command took the first one that it read, and `validate.py` said nothing. It said nothing either about two steps of an assembly with one `step_id`, or two cable runs with one `run_id`.
+- A robot file that holds a list, or that is no JSON, ended a command in a traceback, also where another robot was asked about.
+- The list of parts asked about placeholders, and about nothing else. A link that does not say what it is was missing from it, and one that was there twice was counted twice. A project got a part to make with a size below zero, and one whose size has no source.
+- The Rust binding was written from a record with a fault, such as a weight below zero.
+- In a URDF file, a text where a number belongs ended the import in a traceback, as `effort="abc"` did, or counted as not given. With two numbers in an `xyz`, the joint came to sit at the origin of its parent. An XML file without a robot became an empty record.
+- A record that says nothing about a tool was read like one that says there is none. An arm whose gripper nobody had written down got `holds` for a load. With its 400 g in the record, the same question is answered with `exceeds-capacity`.
+
+**Decision, for a name.** A name has one record. Where two files have it, nothing is answered about it, and both files are named. `validate.py` reports it, and reports two steps or two cable runs of one name. A file that does not say which record it is stops an answer only where no other file has the name, as ADR-0034 has it for motors. What shows every record stops at such a file, because without it the list would look complete. That is the Rust binding, and the two lists of the MCP server.
+
+**Decision, for the Rust binding.** It is made from everything that a record says, so a fault anywhere in a record stops it. Two files with one name stop it too. Every one of these is named.
+
+**Decision, for the list of parts.** It is not made from a record with a fault in what it reads, and every such fault is named. A fault somewhere else, as in the tool or in a cable run, does not stop it. A placeholder is no fault here. ADR-0028 still decides that the plain list marks it, and that a project is refused.
+
+**Decision, for the size of a part to make.** It needs a source like every other number. A design of one's own is a source. `validate.py` asks for it too.
+
+**Decision, for an import.** Where the format has a number, the import reads one, or it stops. It names every such place of the file at once, and makes no record. The outermost element has to be `<robot>`. A number of a `<limit>` that is not finite stays unknown, with a note: ADR-0035 decides that for an effort and a velocity, and the import does the same with the two stops.
+
+**Decision, for the tool.** A record says whether there is one, and `null` says that there is none. Where the field is missing, nobody has said so. Then every answer in which a tool counts is `incomplete`, a URDF export is refused, and `validate.py` names the missing field. The list of parts does not read the tool and is made as before. An import leaves the field out, because a URDF file has no word for a tool. Before, it wrote `null`, which says more than the file does.
+
+**Rejected: take the first file, and say so.** The answer would still be about a robot that nobody chose.
+
+**Rejected: import the rest of the file, with a note.** The record would look finished, with a joint in the wrong place.
+
+**Rejected: answer as if there were no tool, with a note.** The verdict would still be `holds`. A note does not change a verdict.
+
+**What this does not settle.**
+
+- From version 2.1 of the MCP SDK on, a caller that asks the server about a robot whose file is broken, or whose name two files have, reads only that the tool failed. The reason stays in the server's log.
+
+**Consequences.** No answer about the robot in `data/` changes, and neither does its list of parts. A robot record without the field `tool` needs it now before anything is answered about it, and so does every imported one. The robots in five of our own test files did not have it, and nobody had noticed. A whole number among the angles of a tool, or in `backlash_rad`, gets the warning that the angles of a joint have.

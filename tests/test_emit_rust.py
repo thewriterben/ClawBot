@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -52,6 +53,20 @@ def test_records_are_sorted_by_id_so_a_reorder_is_not_a_diff():
     start = text.index("pub const ACTUATORS:")
     positions = [text.index(json.dumps(i), start) for i in ids]
     assert positions == sorted(positions)
+
+
+def test_the_order_is_the_one_of_the_names_and_not_of_the_files():
+    """Each file in `data/` is named for its record, so the test above cannot tell them apart."""
+    with tempfile.TemporaryDirectory() as folder:
+        motors = Path(folder) / "data" / "actuators"
+        motors.mkdir(parents=True)
+        for file, name in ("1.json", "zeta"), ("2.json", "alpha"):
+            (motors / file).write_text(json.dumps({
+                "schema_version": 0, "actuator_id": name, "type": "hobby-servo",
+                "source": {"citation": "test fixture"}}), encoding="utf-8")
+        with mock.patch.object(emit_rust, "ROOT", Path(folder)):
+            found = emit_rust.load("actuators", "actuator_id")
+    assert [motor["actuator_id"] for motor in found] == ["alpha", "zeta"]
 
 
 def test_the_header_carries_the_types_not_the_output_file():

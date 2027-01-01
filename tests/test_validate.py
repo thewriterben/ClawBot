@@ -14,6 +14,7 @@ Runs under pytest, or standalone:
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import math
@@ -36,7 +37,7 @@ def robot(**overrides) -> dict:
         "schema_version": 0,
         "robot_id": "fixture",
         "kind": "arm",
-        "base_link": "base",
+        "base_link": "base", "tool": None,
         "links": [
             {"link_id": "base", "make": {"size_mm": {"x": 1, "y": 1, "z": 1},
                                          "material": "petg"}, "source": SRC},
@@ -1063,6 +1064,104 @@ def check_folder(**directories):
     return report
 
 
+def test_a_fastener_is_one_part_or_one_description():
+    robots = {"fixture": {"links": {"base": {}}, "joints": {}}}
+    part, words = {"part_id": "hw/m3x8"}, {"spec": "M3x8 screw"}
+    for named, wrong in ((part, False), (words, False), ({}, True), ({**part, **words}, True)):
+        step = {"fasteners": [{**named, "qty": 4}]}
+        said = refuses(run("assembly", assembly(step), robots), "exactly one of part_id or spec")
+        assert said == wrong, named
+
+
+def test_a_name_that_two_steps_or_two_cable_runs_have_is_reported():
+    """A depends_on or a message does not say which one it means, and of two such steps only the
+    last was looked at."""
+    robots = {"fixture": {"links": {"base": {}}, "joints": {}}}
+    both = run("assembly", assembly({"joins": ["gone"]}, {}), robots)
+    assert refuses(both, "step_id 'one' is the name of more than one step")
+    assert refuses(both, "'gone'")
+    assert not refuses(run("assembly", assembly({}, {"step_id": "two"}), robots), "more than one")
+    # What either of the two waits for counts.
+    loop = assembly({"depends_on": ["two"]}, {}, {"step_id": "two", "depends_on": ["one"]})
+    assert refuses(run("assembly", loop, robots), "dependency cycle")
+    runs = [{"run_id": "r", "crosses": ["j1"], "permits_full_travel": True}] * 2
+    assert refuses(run("harness", harness(routing=runs)),
+                   "run_id 'r' is the name of more than one cable run")
+    assert not refuses(run("harness", harness(routing=runs[:1])), "more than one")
+
+
+def angle_places(node, path=()):
+    """The way to every number of a record that stands under a name in `_rad`."""
+    for key, value in (node.items() if isinstance(node, dict)
+                       else enumerate(node) if isinstance(node, list) else ()):
+        if str(key).endswith("_rad"):
+            yield from ([(*path, key, part) for part in value] if isinstance(value, dict)
+                        else [(*path, key)])
+        else:
+            yield from angle_places(value, (*path, key))
+
+
+def angle_fields(node):
+    """The names in `_rad` that a schema has, however deep."""
+    if isinstance(node, dict):
+        yield from (name for name in node.get("properties", {}) if name.endswith("_rad"))
+        for value in node.values():
+            yield from angle_fields(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from angle_fields(value)
+
+
+def test_a_whole_number_in_any_angle_is_warned_about():
+    """3 may be three radians, and it may be a slip for 30 degrees. The angles of a tool and the
+    play of a gearbox had no such warning, so this asks about every angle of every schema."""
+    for kind in ("robot", "actuator", "assembly", "harness"):
+        whole = whole_record(kind)
+        if kind == "robot":
+            whole["measured_payload"][0]["pose_rad"] = {"x": 1}  # By joint, so no schema names it.
+        places = list(angle_places(whole))
+        assert ({key for place in places for key in place if str(key).endswith("_rad")}
+                == set(angle_fields(validate.schema_of(kind)))), kind
+        for place in places:
+            record = copy.deepcopy(whole)
+            node = record
+            for key in place[:-1]:
+                node = node[key]
+            node[place[-1]] = 3
+            name = ".".join(place[-2:]) if str(place[-2]).endswith("_rad") else place[-1]
+            assert warns(run(kind, record), f"{name} = 3 is a bare integer in radians"), (
+                kind, place)
+    # Nothing bounds the play of a gearbox, so a slip can be as large as a turn.
+    geared = whole_record("actuator")
+    geared["gearbox"]["backlash_rad"] = 360
+    assert warns(run("actuator", geared), "backlash_rad = 360 is a bare integer in radians")
+
+
+def test_two_files_that_hold_one_name_are_reported():
+    """Every command took the first of them (ADR-0036)."""
+    for kind, directory, record in (
+            ("robot", "robots", robot(robot_id="n")),
+            ("actuator", "actuators", {**whole_record("actuator"), "actuator_id": "n"}),
+            ("assembly", "assemblies", assembly(assembly_id="n")),
+            ("harness", "harnesses", harness(harness_id="n"))):
+        files = {"robots": {"f": robot()}}
+        files[directory] = {**files.get(directory, {}), "a": record, "b": record}
+        words = f"a.json and b.json: each is the record of {kind} 'n'"
+        assert refuses(check_folder(**files), words), kind
+        del files[directory]["b"]
+        assert not refuses(check_folder(**files), "each is the record of"), kind
+
+
+def test_a_size_to_make_a_part_from_needs_a_source():
+    """Only a TODO(source) was asked about, so a size without any source went into a project."""
+    made, bought = robot(), robot()
+    del made["links"][0]["source"], bought["links"][1]["source"]
+    assert refuses(run("robot", made), "link 'base' make.size_mm has no source")
+    assert not refuses(run("robot", bought), "has no source")
+    # A position or a load does not depend on it, so no other answer asks.
+    assert validate.first_fault(made, "robot", ("links",)) is None
+
+
 def test_a_faulty_robot_hides_nothing_about_the_ones_after_it():
     """The check of a robot stopped at any failure in the report, and the report also holds
     those of the robots before it. So a robot after a faulty one was not checked beyond
@@ -1072,9 +1171,10 @@ def test_a_faulty_robot_hides_nothing_about_the_ones_after_it():
         faulty["joints"][0]["axis"]["z"] = 0
     del robots["b"]["schema_version"], robots["b"]["kind"]
     robots["z"]["joints"][0]["actuator_id"] = "gone"
-    assemblies = {f"assembly-{rid}": assembly({"step_id": "s", "joins": ["gone"]}, robot_id=rid)
+    assemblies = {f"assembly-{rid}": assembly({"step_id": "s", "joins": ["gone"]},
+                                              assembly_id=rid, robot_id=rid)
                   for rid in ("b", "z")}
-    harnesses = {f"harness-{rid}": harness(robot_id=rid, channels=[
+    harnesses = {f"harness-{rid}": harness(harness_id=rid, robot_id=rid, channels=[
         {"joint_id": "gone", "inverted": False}]) for rid in ("b", "z")}
 
     report = check_folder(robots=robots, assemblies=assemblies, harnesses=harnesses)

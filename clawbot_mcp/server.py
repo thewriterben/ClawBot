@@ -65,25 +65,27 @@ def _clamp_samples(samples: int) -> tuple[int, str | None]:
                          f"The verdict below was computed at the clamped count.")
 
 
-def _read(directory: str) -> list:
-    out = []
-    for path in sorted((ROOT / "data" / directory).glob("*.json")):
-        out.append(json.loads(path.read_text(encoding="utf-8")))
-    return out
+def _read(directory: str, key: str) -> list:
+    """Every record of a kind. A list without the file that cannot be read would look complete."""
+    found, nameless = validate_lib.named(ROOT / "data" / directory, key)
+    if nameless:
+        raise validate_lib.Unclear(*nameless[0])
+    return [record for _, record in found]
 
 
 # An input that cannot be used is refused with a ToolError that names it. From SDK
 # 2.1 on, an ordinary exception counts as a crash: the caller reads only which tool
 # failed, and the reason stays in this server's log. So a ToolError is for what the
-# caller sent. A record that does not parse stays the fault it is, and a verdict of
-# "incomplete" or "refused" is an answer, returned like any other.
+# caller sent. A record that does not parse, or whose name another file has too, stays
+# the fault it is, and a verdict of "incomplete" or "refused" is an answer, returned
+# like any other.
 
 
 def _robot(robot_id: str) -> dict:
-    for doc in _read("robots"):
-        if doc.get("robot_id") == robot_id:
-            return doc
-    raise ToolError(f"no robot '{robot_id}' in data/robots/")
+    found = validate_lib.the_one(ROOT / "data" / "robots", "robot_id", robot_id)
+    if found is None:
+        raise ToolError(f"no robot '{robot_id}' in data/robots/")
+    return found[1]
 
 
 def _pose(robot: dict, pose_json: str) -> dict:
@@ -131,7 +133,7 @@ def list_robots() -> list:
     importantly — which joints have no limits, because those make every
     derivation over this robot answer incomplete (ADR-0003)."""
     out = []
-    for robot in _read("robots"):
+    for robot in _read("robots", "robot_id"):
         unlimited = [j["joint_id"] for j in robot.get("joints", [])
                      if j.get("type") in ("revolute", "prismatic") and not j.get("limits")]
         out.append({
@@ -154,7 +156,7 @@ def list_actuators() -> list:
     most datasheets publish stall torque and no continuous rating, and only the
     continuous figure may feed a capacity derivation (ADR-0004)."""
     out = []
-    for act in _read("actuators"):
+    for act in _read("actuators", "actuator_id"):
         cont = act.get("continuous_torque_nm") or []
         stall = act.get("stall_torque_nm") or []
         out.append({
@@ -271,9 +273,12 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
     or a joint that cites `TODO(source)` refuses as well, because somebody would
     print the placeholder (ADR-0028).
 
-    The plain bill of parts is ungated. There a size that is still a placeholder is
-    marked `size_is_placeholder`, and `warnings` gives the reason not to print from
-    the list.
+    The plain bill of parts needs no declaration. There a size that is still a
+    placeholder is marked `size_is_placeholder`, and `warnings` gives the reason not
+    to print from the list.
+
+    A record with a fault gets no list in either form: `verdict` is then `refused`, and
+    `refusals` names every fault (ADR-0036).
 
     An assembly or a harness has to be recorded for this robot."""
     robot = _robot(robot_id)
@@ -283,7 +288,10 @@ def bill_of_parts(robot_id: str, assembly_id: str = "", harness_id: str = "",
         manifest_lib.check_same_robot(robot, assembly, harness)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    built = manifest_lib.build_manifest(robot, assembly, harness)
+    try:
+        built = manifest_lib.build_manifest(robot, assembly, harness)
+    except manifest_lib.FaultyRecord as exc:
+        return {"verdict": "refused", "refusals": exc.faults, "detail": manifest_lib.NO_LIST}
     if not as_project:
         return built
     try:

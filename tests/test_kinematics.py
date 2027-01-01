@@ -25,7 +25,7 @@ TOL = 1e-9
 def planar_arm(tool=True) -> dict:
     """Two 100 mm links rotating about z. Every pose below is hand-computable."""
     robot = {
-        "schema_version": 0, "robot_id": "planar", "kind": "arm", "base_link": "base",
+        "schema_version": 0, "robot_id": "planar", "kind": "arm", "base_link": "base", "tool": None,
         "links": [
             {"link_id": "base", "part_id": "mechanical/x", "source": SRC},
             {"link_id": "l1", "part_id": "mechanical/x", "mass_g": 0, "source": SRC},

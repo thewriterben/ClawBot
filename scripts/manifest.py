@@ -33,26 +33,87 @@ intent (OBC ADR-0006, ODC ADR-0010).
 A size that is still a `TODO(source)` placeholder is marked `size_is_placeholder`.
 That field is ClawBot's own and not OBC's vocabulary. No emitted project carries
 it, because `--as-project` refuses such a record (ADR-0028).
+
+**No list is made from a record with a fault.** A part that is there twice, one without a
+size, or a size below zero would go into the list like any other, and from there into a
+project. So every fault in what the list reads is named, and nothing else is written
+(ADR-0036).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import textwrap
 from collections import defaultdict
 from pathlib import Path
 
 import validate   # the citation gate lives there; ADR-0028 reuses it
 
 ROOT = Path(__file__).resolve().parent.parent
+# What the list and the project read of a record. A fault elsewhere in it changes neither.
+READS = {
+    "robot": ("robot_id", "kind", "make", "model", "base_link", "links", "joints", "policy",
+              "source"),
+    "assembly": ("robot_id", "steps", "source"),
+    "harness": ("robot_id", "controller", "source"),
+    "actuator": ("part_id", "source"),
+}
+# Said with every list that is refused, on the command line and by the server.
+NO_LIST = ("Each line names what is wrong in a record. A list made from it would look like any "
+           "other, and could leave a part out, count one twice, or give a size that nobody can "
+           "make (ADR-0036). `validate.py` checks the whole record.")
 
 
 def load(directory: str, entry_id: str, key: str) -> dict | None:
-    for path in sorted((ROOT / "data" / directory).glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get(key) == entry_id:
-            return doc
-    return None
+    """The record with this name, or None. Raises `validate.Unclear` where that cannot be said."""
+    found = validate.the_one(ROOT / "data" / directory, key, entry_id)
+    return found[1] if found else None
+
+
+class FaultyRecord(Exception):
+    """A record that no list can be made from. `faults` has one text for each reason."""
+
+    def __init__(self, faults: list[str]):
+        super().__init__("; ".join(faults))
+        self.faults = faults
+
+
+def record_faults(robot: dict, assembly: dict | None, harness: dict | None) -> list[str]:
+    """What is wrong in the parts of these records that the list reads, and in the records of the
+    robot's actuators. Each text begins with the record it is about."""
+    found = []
+
+    def shaped(name: str, kind: str, record: dict) -> bool:
+        faults, whole = validate.faults(record, kind, READS[kind])
+        found.extend(f"{name}: {': '.join(filter(None, (fault.entry, fault.words)))}"
+                     for fault in faults)
+        return whole
+
+    if shaped("robot record", "robot", robot):
+        found += [f"robot record: joint '{jid}': {fault}" if jid else f"robot record: {fault}"
+                  for jid, fault in validate.tree_faults(robot)]
+        found += [f"robot record: {fault}" for fault in validate.part_faults(robot)]
+        found += [f"robot record: {what}: no source; a physical claim needs a citation"
+                  for what in validate.unsourced_sizes(robot)]
+        for aid in sorted({joint["actuator_id"] for joint in robot["joints"]
+                           if joint.get("actuator_id")}):
+            try:
+                actuator = load("actuators", aid, "actuator_id")
+            except validate.Unclear as exc:
+                found.append(f"actuator record {exc}")
+            else:
+                if actuator:
+                    shaped(f"actuator record '{aid}'", "actuator", actuator)
+    if assembly and shaped("assembly record", "assembly", assembly):
+        found += [f"assembly record: step_id '{sid}' is the name of more than one step, and "
+                  f"nothing says whether that is one step written twice"
+                  for sid in validate.used_twice(assembly["steps"], "step_id")]
+        found += [f"assembly record: step '{step['step_id']}': {fault}"
+                  for step in assembly["steps"] for fault in validate.fastener_faults(step)]
+    if harness:
+        shaped("harness record", "harness", harness)
+    return found
 
 
 def placeholder_refusals(robot: dict) -> list[str]:
@@ -80,25 +141,24 @@ def check_same_robot(robot: dict, assembly: dict | None, harness: dict | None) -
 
 
 def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> dict:
+    """The list of parts. Raises `FaultyRecord` where a record has a fault in what it reads."""
+    faults = record_faults(robot, assembly, harness)
+    if faults:
+        raise FaultyRecord(faults)
+
     parts: dict[str, int] = defaultdict(int)
-    makes: dict[tuple, dict] = {}
+    makes: list[dict] = []
     provenance: list[dict] = []
     uncatalogued: dict[str, int] = defaultdict(int)
 
     def add_make(name: str, spec: dict, size_is_placeholder: bool) -> None:
-        size = spec["size_mm"]
-        key = (name, size["x"], size["y"], size["z"], spec["material"],
-               spec.get("min_feature_mm"), size_is_placeholder)
-        if key in makes:
-            makes[key]["qty"] += 1
-            return
-        entry = {"make": name, "size_mm": dict(size),
+        entry = {"make": name, "size_mm": dict(spec["size_mm"]),
                  "material": spec["material"], "qty": 1}
         if spec.get("min_feature_mm") is not None:
             entry["min_feature_mm"] = spec["min_feature_mm"]
         if size_is_placeholder:
             entry["size_is_placeholder"] = True
-        makes[key] = entry
+        makes.append(entry)
 
     for link in robot.get("links", []):
         lid = link.get("link_id", "unnamed")
@@ -127,8 +187,7 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
         else:
             uncatalogued[aid] += 1
 
-    if robot.get("tool") and robot["tool"].get("tool_id"):
-        pass  # a tool's own parts are its own record's business, not this one's
+    # A tool's own parts are its own record's business, not this one's.
 
     # Fasteners come from the assembly, and are usually where the count lives.
     if assembly:
@@ -145,7 +204,7 @@ def build_manifest(robot: dict, assembly: dict | None, harness: dict | None) -> 
     manifest = {
         "robot_id": robot.get("robot_id"),
         "buy": [{"part_id": pid, "qty": q} for pid, q in sorted(parts.items())],
-        "make": sorted(makes.values(), key=lambda m: m["make"]),
+        "make": sorted(makes, key=lambda m: m["make"]),
         "designed": provenance,
         "uncatalogued": [{"what": k, "qty": q} for k, q in sorted(uncatalogued.items())],
     }
@@ -360,27 +419,34 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    robot = load("robots", args.robot_id, "robot_id")
-    if robot is None:
-        print(f"no robot '{args.robot_id}' in data/robots/", file=sys.stderr)
-        return 1
-
-    assembly = load("assemblies", args.assembly, "assembly_id") if args.assembly else None
-    if args.assembly and assembly is None:
-        print(f"no assembly '{args.assembly}' in data/assemblies/", file=sys.stderr)
-        return 1
-    harness = load("harnesses", args.harness, "harness_id") if args.harness else None
-    if args.harness and harness is None:
-        print(f"no harness '{args.harness}' in data/harnesses/", file=sys.stderr)
-        return 1
-
     try:
+        robot = load("robots", args.robot_id, "robot_id")
+        if robot is None:
+            print(f"no robot '{args.robot_id}' in data/robots/", file=sys.stderr)
+            return 1
+
+        assembly = load("assemblies", args.assembly, "assembly_id") if args.assembly else None
+        if args.assembly and assembly is None:
+            print(f"no assembly '{args.assembly}' in data/assemblies/", file=sys.stderr)
+            return 1
+        harness = load("harnesses", args.harness, "harness_id") if args.harness else None
+        if args.harness and harness is None:
+            print(f"no harness '{args.harness}' in data/harnesses/", file=sys.stderr)
+            return 1
+
         check_same_robot(robot, assembly, harness)
-    except ValueError as exc:
+    except (validate.Unclear, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
 
-    manifest = build_manifest(robot, assembly, harness)
+    try:
+        manifest = build_manifest(robot, assembly, harness)
+    except FaultyRecord as exc:
+        print(f"REFUSED: cannot list the parts of '{args.robot_id}'.\n", file=sys.stderr)
+        for fault in exc.faults:
+            print(f"  {fault}", file=sys.stderr)
+        print(f"\n{textwrap.fill(NO_LIST, 78)}", file=sys.stderr)
+        return 1
 
     if args.as_project:
         try:

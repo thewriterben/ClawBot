@@ -4,7 +4,7 @@
   "title": "Robot",
   "description": "A mechanism: a tree of rigid links connected by joints, driven by actuators. Structurally URDF rather than a Denavit-Hartenberg table, because DH has two incompatible conventions in common use and four columns do not record which one they are (ADR-0005). Note what is absent: there is no reach field (ADR-0003) and no payload field (ADR-0004). Both are derived, per-pose, and carry the assumptions that make them true.",
   "type": "object",
-  "required": ["schema_version", "robot_id", "kind", "base_link", "links", "joints", "source"],
+  "required": ["schema_version", "robot_id", "kind", "base_link", "links", "joints", "tool", "source"],
   "properties": {
     "schema_version": { "const": 0 },
     "robot_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
@@ -30,7 +30,7 @@
     },
     "tool": {
       "type": ["object", "null"],
-      "description": "The end effector and, more importantly, its offset. A reachability answer is meaningless without the tool offset it assumed, so the verdict carries it (ADR-0003). An offset that is not empty, and a mass, need a `source`. Null means no tool, which is a declaration, not an omission.",
+      "description": "The end effector and, more importantly, its offset. A reachability answer is meaningless without the tool offset it assumed, so the verdict carries it (ADR-0003). An offset that is not empty, and a mass, need a `source`. Null means no tool, which is a declaration, not an omission. So the field is required: a record that leaves it out says nothing about a tool, and until it does, kinematics, reach and capacity answer `incomplete`, and a URDF export is refused (ADR-0036).",
       "required": ["offset"],
       "properties": {
         "tool_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The name of the tool's own link in a URDF file, which is called `tool` where this is left out. A URDF export refuses a name that a link has (ADR-0035)." },
@@ -104,7 +104,7 @@
         },
         "make": {
           "type": "object",
-          "description": "Something fabricated rather than bought. Fields match OpenBuildCore's make requirement (its ADR-0006) so a robot's bill of made parts can be handed to its machine check without translation. This is declared design intent, not a measurement.",
+          "description": "Something fabricated rather than bought. Fields match OpenBuildCore's make requirement (its ADR-0006) so a robot's bill of made parts can be handed to its machine check without translation. This is declared design intent, not a measurement. Its size needs a source like every other number: the link's own `source`, where a design of one's own is one (ADR-0036).",
           "required": ["size_mm", "material"],
           "properties": {
             "size_mm": {
