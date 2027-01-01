@@ -1263,3 +1263,18 @@ now. No answer comes from such a record, and a pose that gives a joint twice is 
 robot with a placeholder, or with several ends and no word about which one carries the tool, was
 `derivable` in the list and `incomplete` in `reach`. Both go through the same checks now, and the
 list says what is missing.
+
+## [2027-01-01] decision | A placeholder in the Rust binding, and a joint that never moves
+
+Source: the code, and trial files that describe no hardware. -> ADR-0039
+
+**A placeholder is no value in the Rust binding.** The three parts of the robot in `data/` stood
+there as 1 mm by 1 mm by 1 mm, like a measured size. A number that rests on `TODO(source)` is `None`
+now. Names and structure stay.
+
+**A joint that never moves has to stand within its stops.** One that follows another with a
+`multiplier` of 0 stands at its `offset` in every pose, and nothing compared that with its stops.
+The check names it now, and no answer comes from such a record.
+
+**Three smaller things.** An element that a URDF file has twice stops the import. `true` is no
+angle. The report of `validate.py` names the folder of each record.

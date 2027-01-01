@@ -53,6 +53,9 @@ TURNS = {"lower": "lower_rad", "upper": "upper_rad",
          "effort": "effort_nm", "velocity": "velocity_rad_s"}
 SLIDES = {"lower": "lower_mm", "upper": "upper_mm",
           "effort": "effort_n", "velocity": "velocity_mm_s"}
+# A value this close to a limit is at the limit. `reach` prints its poses to six decimals, so a
+# joint at its limit comes back up to 5e-7 beyond it.
+STOP_TOLERANCE = 1e-6
 # An actuator's figures whose rows are looked up by the supply voltage (ADR-0014).
 BY_VOLTAGE = ("stall_torque_nm", "continuous_torque_nm", "no_load_speed_rad_s",
               "stall_force_n", "continuous_force_n")
@@ -254,14 +257,56 @@ def limit_faults(joint: dict) -> list[str]:
     return found + [f"limits.{words}" for words in reversed_ends(limits)]
 
 
-def still(joints: list[dict]) -> set:
-    """The joints that stand where they are, whatever is set: a fixed one, one that follows
-    another with multiplier 0, and one that follows such a joint (ADR-0029)."""
-    found = {joint.get("joint_id") for joint in joints if joint.get("type") == "fixed"
-             or (joint.get("mimic") or {}).get("multiplier") == 0}
-    while more := {joint.get("joint_id") for joint in joints if joint.get("mimic")
-                   and joint["mimic"].get("joint") in found} - found:
-        found |= more
+def bounds(limits: dict | None, joint_type: str | None) -> tuple:
+    """(lower, upper), None where nobody has said. A placeholder has not said (ADR-0028), and
+    neither has a number in the unit of the other kind of joint (ADR-0032)."""
+    if not limits or cites_placeholder(limits.get("source")):
+        return None, None
+    own = limit_fields(joint_type)
+    return limits.get(own["lower"]), limits.get(own["upper"])
+
+
+def still(joints: list[dict]) -> dict:
+    """joint_id -> where it stands, for each joint that never moves, whatever is set: a fixed one
+    at 0, one that follows another with multiplier 0 at its offset, and one that follows such a
+    joint where that puts it (ADR-0029). A mimic on a placeholder has not said (ADR-0028)."""
+    places = {joint.get("joint_id"): 0.0 for joint in joints if joint.get("type") == "fixed"}
+    rules = {joint.get("joint_id"): joint["mimic"] for joint in joints if joint.get("mimic")
+             and not cites_placeholder(sourced(joint["mimic"], joint)["source"])}
+
+    def place(rule: dict) -> float:
+        times, plus = float(rule.get("multiplier", 1)), float(rule.get("offset", 0))
+        return (times * places[rule.get("joint")] if times else 0.0) + plus
+
+    while more := {jid: place(rule) for jid, rule in rules.items() if jid not in places
+                   and (rule.get("multiplier") == 0 or rule.get("joint") in places)}:
+        places |= more
+    return places
+
+
+def past_a_stop(robot: dict, stops: list[tuple] | None = None) -> list[tuple[str, str]]:
+    """The joints that never move and stand past a stop, as (joint_id, words). No pose is to
+    blame for that, so the record is (ADR-0039).
+
+    `stops` are (joint_id, limits, what they are), like the travel a cable allows. Without them
+    it is the limits of each joint itself."""
+    joints = {joint.get("joint_id"): joint for joint in robot.get("joints") or []}
+    if stops is None:
+        stops = [(jid, joint.get("limits"), "its own limit") for jid, joint in joints.items()]
+    places, found = still(robot.get("joints") or []), []
+    for jid, limits, what in stops:
+        joint = joints.get(jid) or {}
+        jtype, rule = joint.get("type"), joint.get("mimic")
+        if jid not in places or not rule or jtype == "fixed":
+            continue
+        (lower, upper), at = bounds(limits, jtype), places[jid]
+        end = (lower if lower is not None and at < lower - STOP_TOLERANCE else
+               upper if upper is not None and at > upper + STOP_TOLERANCE else None)
+        if end is not None:
+            unit = "mm" if jtype == "prismatic" else "rad"
+            found.append((jid, f"follows joint '{rule.get('joint')}' and never moves: it stands "
+                               f"at {at:.7g} {unit} whatever is set, and {what} stops it at "
+                               f"{end:.7g} {unit} (ADR-0039)"))
     return found
 
 
@@ -334,8 +379,8 @@ def tree_faults(robot: dict) -> list[tuple[str, str]]:
 
 
 def mimic_faults(robot: dict) -> list[tuple[str, str]]:
-    """Where a joint follows one that it cannot, as (joint_id or "", words): the form of
-    `tree_faults` (ADR-0008)."""
+    """Where a joint follows one that it cannot, or stands past its own limit whatever that one
+    does, as (joint_id or "", words): the form of `tree_faults` (ADR-0008, ADR-0039)."""
     joints = {joint.get("joint_id"): joint for joint in robot.get("joints") or []}
     faults = []
     for jid, joint in joints.items():
@@ -351,6 +396,7 @@ def mimic_faults(robot: dict) -> list[tuple[str, str]]:
             faults.append((jid, f"mimic names fixed joint '{target}', which never moves"))
         if joint.get("type") == "fixed":
             faults.append((jid, "a fixed joint cannot mimic; it has no value to follow"))
+    faults += past_a_stop(robot)
     for jid in joints:
         seen, cur = set(), jid
         while cur and (m := joints.get(cur, {}).get("mimic")):
@@ -819,20 +865,27 @@ def told(found, record: dict, wrong_units) -> tuple[list[Departure], bool]:
     return [one for one in found if (one.entry, one.path) not in elsewhere], shaped
 
 
+def filed(path: Path) -> str:
+    """A file as the report names it, with the folder it is in: a robot and an actuator can have
+    files of one name (ADR-0039)."""
+    return f"{path.parent.name}/{path.name}"
+
+
 def read(path: Path, kind: str, report: Report, wrong_units=lambda record: ()) -> dict | None:
     """The record in a file, held against its schema. None where it has not the schema's shape:
     there the check ends (`told`)."""
+    where = filed(path)
     record, fault = record_in(path)
     if record is None:
-        report.fail(path.name, fault)
+        report.fail(where, fault)
         return None
     found, shaped = told([*record.twice, *departures(record, schema_of(kind), schema_of(kind))],
                          record, wrong_units)
     for one in found:
-        report.fail(f"{path.name} {one.entry}" if one.entry else path.name, one.words)
+        report.fail(f"{where} {one.entry}" if one.entry else where, one.words)
     if not shaped:
-        report.warn(path.name, "the check of this record ends here, at its shape: what its values "
-                               "mean has not been looked at")
+        report.warn(where, "the check of this record ends here, at its shape: what its values "
+                           "mean has not been looked at")
         return None
     return record
 
@@ -869,7 +922,7 @@ def first_fault(record: dict, kind: str, parts: tuple) -> Departure | None:
 # --------------------------------------------------------------------------- robot
 
 def check_robot(path: Path, report: Report) -> dict | None:
-    where = path.name
+    where = filed(path)
     robot = read(path, "robot", report, in_another_unit)
     if robot is None:
         return None
@@ -955,9 +1008,8 @@ def check_robot(path: Path, report: Report) -> dict | None:
             report.warn(
                 f"{where} joint '{jid}'",
                 f"mimic has multiplier 0, so this joint never moves, whatever "
-                f"'{mimic['joint']}' does, and nothing checks where it stands against its "
-                f"limits (ADR-0029). A joint that never moves is 'fixed'; a multiplier left "
-                f"out is 1",
+                f"'{mimic['joint']}' does (ADR-0029). A joint that never moves is 'fixed'; a "
+                f"multiplier left out is 1",
             )
 
     # ---- the ends of the tree: one, or the record says which carries the tool
@@ -996,7 +1048,7 @@ def check_robot(path: Path, report: Report) -> dict | None:
 # ----------------------------------------------------------------------- actuator
 
 def check_actuator(path: Path, report: Report) -> str | None:
-    where = path.name
+    where = filed(path)
     act = read(path, "actuator", report)
     if act is None:
         return None
@@ -1198,7 +1250,7 @@ def check_actuator(path: Path, report: Report) -> str | None:
 # ----------------------------------------------------------- assembly and harness
 
 def check_assembly(path: Path, report: Report, robots: dict) -> None:
-    where = path.name
+    where = filed(path)
     asm = read(path, "assembly", report)
     if asm is None:
         return
@@ -1261,7 +1313,7 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
         joints = robots[h["robot_id"]]["joints"] if h["robot_id"] in robots else {}
         return {jid: joint["type"] for jid, joint in joints.items()}
 
-    where = path.name
+    where = filed(path)
     h = read(path, "harness", report, lambda h: {
         (f"run '{run['run_id']}'", f"travel_limit[{i}].{field}") for run in h.get("routing", [])
         for i, tl in enumerate(run.get("travel_limit") or [])
@@ -1276,7 +1328,7 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
                            f"data/robots/, so this file was not checked against it")
 
     types = types_in(h)
-    never = still(model["robot"]["joints"]) if model else set()
+    never = still(model["robot"]["joints"]) if model else {}
     seen_addr: dict[tuple, str] = {}
     driven: set[str] = set()
     for ch in h.get("channels") or []:
@@ -1328,6 +1380,9 @@ def check_harness(path: Path, report: Report, robots: dict) -> None:
                 report.fail(rwhere, f"{what}: {misplaced_detail(wrong, jtype)}")
             for words in reversed_ends(tl):
                 report.fail(rwhere, f"{what}: {words}")
+            stop = (jid, sourced(tl, sourced(run, h)), f"cable run '{run.get('run_id')}'")
+            for _, words in past_a_stop(model["robot"], [stop]) if model else ():
+                report.fail(rwhere, f"joint '{jid}' {words}")
             unsaid = [f for f in unsaid_stops(tl, jtype) if f not in wrong.values()]
             if unsaid and jtype in NEEDS_AXIS and jid not in never:
                 report.warn(rwhere, f"{what} has no {' and no '.join(unsaid)}: nobody has said how "
@@ -1357,13 +1412,15 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
             check(path)
         counts[kind] = len(files)
         field = f"{kind}_id"
-        for unclear in doubled(named(data / directory, field)[0], field):
+        found = [(f"{directory}/{file}", record)
+                 for file, record in named(data / directory, field)[0]]
+        for unclear in doubled(found, field):
             report.fail(unclear.file, unclear.why)
 
     def robot_in(path: Path) -> None:
         model = check_robot(path, report)
         if model:
-            robots[model["robot"].get("robot_id")] = model
+            robots[model["robot"].get("robot_id")] = {**model, "file": filed(path)}
 
     def actuator_in(path: Path) -> None:
         actuator_id = check_actuator(path, report)
@@ -1374,11 +1431,11 @@ def check_data(data: Path, report: Report) -> dict[str, int]:
     each("actuators", "actuator", actuator_in)
 
     # every actuator_id a joint names must exist in data/actuators/
-    for rid, model in robots.items():
+    for model in robots.values():
         for jid, joint in model["joints"].items():
             aid = joint.get("actuator_id")
             if aid and aid not in actuator_ids:
-                report.fail(f"{rid} joint '{jid}'",
+                report.fail(f"{model['file']} joint '{jid}'",
                             f"actuator_id '{aid}' is not in data/actuators/")
 
     each("assemblies", "assembly", lambda path: check_assembly(path, report, robots))

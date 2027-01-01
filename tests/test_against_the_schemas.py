@@ -105,10 +105,10 @@ def test_a_tool_offset_that_is_not_in_offset_is_no_offset():
     the link's own frame."""
     tool = {"tool_id": "probe", "xyz_mm": {"x": 120, "y": 0, "z": 0}, "source": SRC}
     assert run("robot", robot(tool=tool)).failures == [
-        "fixture.json: missing required field 'tool.offset'. Where a tool ends is unknown until "
-        "somebody says it; {} says that it ends at the link's own frame (ADR-0003)",
-        "fixture.json: unknown field 'tool.xyz_mm'; the schema has tool_id, attached_to, offset, "
-        "mass_g, center_of_mass_mm, source there"]
+        "records/fixture.json: missing required field 'tool.offset'. Where a tool ends is unknown "
+        "until somebody says it; {} says that it ends at the link's own frame (ADR-0003)",
+        "records/fixture.json: unknown field 'tool.xyz_mm'; the schema has tool_id, attached_to, "
+        "offset, mass_g, center_of_mass_mm, source there"]
 
 
 def test_a_number_that_json_does_not_have_is_refused_wherever_it_stands():
@@ -121,7 +121,7 @@ def test_a_number_that_json_does_not_have_is_refused_wherever_it_stands():
     doc = robot()
     doc["joints"][0]["origin"] = {"xyz_mm": {"x": math.nan, "y": 0, "z": 0}}
     assert run("robot", doc).failures == [
-        "fixture.json joint 'j1': origin.xyz_mm.x is NaN; it has to be a finite number"]
+        "records/fixture.json joint 'j1': origin.xyz_mm.x is NaN; it has to be a finite number"]
 
 
 def test_false_is_no_zero():
@@ -144,7 +144,7 @@ def test_a_name_ends_where_its_form_says_that_it_ends():
     """Python's `$` also stands before a last line break, so "fixture\\n" had the form of a slug.
     `jsonschema` uses the same `$` and says nothing here."""
     assert run("robot", robot(robot_id="fixture\n")).failures == [
-        'fixture.json: robot_id is "fixture\\n"; it has to be of the form '
+        'records/fixture.json: robot_id is "fixture\\n"; it has to be of the form '
         '^[a-z0-9][a-z0-9-]*$, a lowercase slug']
 
 
@@ -152,7 +152,7 @@ def test_a_record_without_the_shape_is_looked_at_no_further_and_says_so():
     """What its values mean cannot be asked then. Unsaid, it would look like nothing else is
     wrong. A value of the right type that is out of its range ends nothing."""
     shapeless = run("robot", robot(joints={}, base_link="gone"))
-    assert shapeless.failures == ["fixture.json: joints is {}; it has to be an array"]
+    assert shapeless.failures == ["records/fixture.json: joints is {}; it has to be an array"]
     assert warns(shapeless, ENDS_HERE)
     out_of_range = run("robot", robot(robot_id="Not A Slug", base_link="gone"))
     assert refuses(out_of_range, 'robot_id is "Not A Slug"')

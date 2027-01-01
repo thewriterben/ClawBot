@@ -291,3 +291,65 @@ def test_a_cable_across_a_joint_that_never_moves_takes_nothing_away(put):
         assert crossed_by_a_cable(put, still) == (
             "harness checked: every run crossing a joint that moves declares its travel")
     assert unsaid in crossed_by_a_cable(put, {"mimic": {"joint": "j1", "multiplier": -1}})
+
+
+# --------------------------------------------- a joint that never moves, past a stop
+
+def at_rest(at, multiplier=0) -> dict:
+    """The arm whose second joint follows the first, and with 0 stands at `at` whatever is set."""
+    robot = whole()
+    robot["joints"][1]["limits"].update(lower_rad=-0.5, upper_rad=0.5)
+    robot["joints"][1]["mimic"] = {"joint": "j1", "multiplier": multiplier, "offset": at}
+    return robot
+
+
+def named(robot, joint, leader, at, stop=0.5, what="its own limit") -> bool:
+    """Every question about this robot is left open, for this joint and this reason."""
+    words = (f"follows joint '{leader}' and never moves: it stands at {at} rad whatever is set, "
+             f"and {what} stops it at {stop} rad (ADR-0039)")
+    return all(f"joint '{joint}'" in said and words in said and '"incomplete"' in said
+               for said in map(json.dumps, asked(robot, (200, 0, 0)).values()))
+
+
+def test_no_question_is_answered_where_a_joint_that_never_moves_stands_past_a_stop(put):
+    """Each answer put the arm where that joint cannot stand, and blamed no pose (ADR-0039)."""
+    assert verdicts(at_rest(0.5)) == ANSWERED     # at its stop is where it may stand
+    assert named(at_rest(0.75), "j2", "j1", 0.75)
+    assert named(at_rest(-2), "j2", "j1", -2, stop=-0.5)
+    # One that follows a fixed joint never moves either, by whatever factor.
+    robot = at_rest(0.75, multiplier=3)
+    for field in ("limits", "axis", "actuator_id"):
+        robot["joints"][0].pop(field, None)
+    robot["joints"][0]["type"] = "fixed"
+    assert named(robot, "j2", "j1", 0.75)
+    # Nor does one that follows a joint at rest: 2 times 0.4.
+    robot = at_rest(0.4)
+    robot["links"].append({**robot["links"][2], "link_id": "l3"})
+    robot["joints"].append({**robot["joints"][1], "joint_id": "j3", "parent": "l2", "child": "l3",
+                            "mimic": {"joint": "j2", "multiplier": 2}})
+    robot["tool"]["attached_to"] = "l3"
+    assert named(robot, "j3", "j2", 0.8)
+
+
+def test_nor_where_a_cable_stops_such_a_joint(put):
+    def loom(**run):
+        put("harnesses/loom.json", {"robot_id": "planar", "source": SRC, "routing": [
+            {"run_id": "wrist", "crosses": ["j2"], "travel_limit": [
+                {"joint_id": "j2", "lower_rad": -0.25, "upper_rad": 0.25,
+                 "how_determined": "measured"}], **run}]})
+    loom()
+    assert verdicts(at_rest(0.25)) == ANSWERED
+    assert named(at_rest(0.4), "j2", "j1", 0.4, 0.25, "cable run 'wrist'")
+    loom(source={"citation": "TODO(source): measure it"})      # a stop that nobody gave
+    assert verdicts(at_rest(0.4)) == ANSWERED
+
+
+def test_every_command_names_such_a_joint():
+    robot = arm("l2")
+    robot["links"].append({**robot["links"][1], "link_id": "l2"})
+    robot["joints"].append({**robot["joints"][0], "joint_id": "j2", "parent": "l1", "child": "l2",
+                            "mimic": {"joint": "j1", "multiplier": 0, "offset": 2}})
+    for command in ASKED:
+        answer = ask(robot, *command)
+        assert (answer.returncode, answer.stderr) == (1, ""), (command, answer)
+        assert "'j2'" in answer.stdout and "stands at 2 rad whatever is set" in answer.stdout

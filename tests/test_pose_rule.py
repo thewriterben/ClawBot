@@ -78,6 +78,13 @@ def test_left_out_where_zero_is_not_allowed():
     assert "leaves out joint 'j2'" in text and "0.5" in text and "'j1'" not in text
 
 
+def test_true_and_false_are_no_angles():
+    """Python counts them as 1 and 0, and so did a pose (ADR-0039)."""
+    for value, said in ((True, "true"), (False, "false")):
+        assert refusal(arm(), {"j1": value}) == (
+            f"must map joint_id to a finite number, got {said} for 'j1'")
+
+
 def test_a_fixed_joint_that_is_moved():
     robot = arm()
     robot["joints"][1].update(type="fixed", limits=None)

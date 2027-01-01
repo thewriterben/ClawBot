@@ -230,15 +230,6 @@ def cables(robot_id: str) -> list[tuple]:
     return found
 
 
-def bounds(limits: dict | None, joint_type: str | None) -> tuple:
-    """(lower, upper), None where nobody has said. A placeholder has not said (ADR-0028), and
-    neither has a number in the unit of the other kind of joint (ADR-0032)."""
-    if not limits or validate.cites_placeholder(limits.get("source")):
-        return None, None
-    own = validate.limit_fields(joint_type)
-    return limits.get(own["lower"]), limits.get(own["upper"])
-
-
 def travel(robot: dict) -> dict:
     """joint_id -> [(lower, what stops it), (upper, what stops it)] for each free joint.
 
@@ -255,8 +246,9 @@ def travel(robot: dict) -> dict:
         if lead not in span or not times:
             continue
         jtype = joints[jid].get("type")
-        claims = [(bounds(joints[jid].get("limits"), jtype), f"the limit of joint '{jid}'")]
-        claims += [(bounds(limit, jtype), f"cable run '{run}' across joint '{jid}'")
+        claims = [(validate.bounds(joints[jid].get("limits"), jtype),
+                   f"the limit of joint '{jid}'")]
+        claims += [(validate.bounds(limit, jtype), f"cable run '{run}' across joint '{jid}'")
                    for run, crossed, limit in runs if crossed == jid]
         for ends, what in claims:
             for side, end in enumerate(ends if times > 0 else ends[::-1]):
@@ -273,7 +265,7 @@ def pose_caveats(robot: dict) -> list[str]:
     """What a pose was not checked against, because nobody has said it."""
     unknown = [f"'{j['joint_id']}'" for j in robot.get("joints", [])
                if j.get("type") in ("revolute", "prismatic")
-               and None in bounds(j.get("limits"), j["type"])]
+               and None in validate.bounds(j.get("limits"), j["type"])]
     said = [f"limits unknown for joint {', '.join(unknown)}: an answer here does not say "
             f"that the robot can take this pose (ADR-0003)"] if unknown else []
     return said + [harness_status(robot)]
@@ -311,7 +303,8 @@ def refuse_faulty_record(robot: dict) -> None:
     offset under another name would count as none, and of two links with one name only one would
     weigh anything.
 
-    A cable can stop any joint, so the harness records have to be readable too."""
+    A cable can stop any joint, so the harness records have to be readable too. And a joint that
+    never moves and stands past a stop contradicts its own record in every pose (ADR-0039)."""
     fault = validate.first_fault(robot, "robot", READS["robot"])
     if fault:
         raise Incomplete(fault.entry or fault.path, fault.words)
@@ -322,6 +315,10 @@ def refuse_faulty_record(robot: dict) -> None:
                          f"more than one {word} has this name, and nothing but its name says "
                          f"which {word} is meant (ADR-0008)")
     harnesses(robot.get("robot_id"))
+    across = [(jid, limit, f"cable run '{run}'")
+              for run, jid, limit in cables(robot.get("robot_id"))]
+    for jid, words in validate.past_a_stop(robot) + validate.past_a_stop(robot, across):
+        raise Incomplete(f"joint '{jid}'", words)
 
 
 def refuse_on_placeholder(robot: dict, *scopes: str) -> None:
@@ -442,7 +439,7 @@ def sample_ranges(robot: dict) -> list[tuple]:
         if validate.cites_placeholder(limits.get("source")):
             name = f"the limits of joint '{jid}'"
             raise Incomplete(name, validate.placeholder_detail([name]))
-        if None in bounds(limits, jtype):
+        if None in validate.bounds(limits, jtype):
             wrong = validate.misplaced(limits, jtype)
             raise Incomplete(f"joint '{jid}'", "limits are present but incomplete" + (
                 f": {validate.misplaced_detail(wrong, jtype)}" if wrong else ""))
@@ -511,7 +508,8 @@ def harness_status(robot: dict) -> str:
     if not any(run.get("crosses") or run.get("travel_limit") for run in runs):
         return "harness declares no runs crossing joints"
     unsaid = [f"'{run}' across joint '{jid}'" for run, jid, limit in cables(robot_id)
-              if jid not in never and None in bounds(limit, joints.get(jid, {}).get("type"))]
+              if jid not in never
+              and None in validate.bounds(limit, joints.get(jid, {}).get("type"))]
     if unsaid:
         return (f"cable run {', '.join(unsaid)}: nobody has said how far the cable lets "
                 f"the joint go, so this over-claims")
@@ -972,9 +970,8 @@ def hold_verdict(robot: dict, pose: dict, payload_g: float) -> dict:
 # server. The ValueError says what is wrong, and each of them puts its own name for
 # the input in front. It is never a SystemExit: that would end the server.
 
-# A value this close to a limit is at the limit. `reach` prints its poses to six
-# decimals, so a joint at its limit comes back up to 5e-7 beyond it.
-POSE_TOLERANCE = 1e-6
+# The validator holds a joint that never moves against its stops with the same number.
+POSE_TOLERANCE = validate.STOP_TOLERANCE
 
 
 def parse_target(text: str) -> tuple:
@@ -992,9 +989,9 @@ def check_pose(robot: dict, pose: dict) -> None:
     """Every value a finite number, every joint one that this robot has, and the whole a
     pose it can take. Every joint that cannot stand where it is put is named (ADR-0029)."""
     for joint_id, value in pose.items():
-        # The bound turns away infinity (which is how Python reads 1e999), NaN, and an
-        # integer too large for a float. No joint sits at any of them.
-        if not (isinstance(value, (int, float)) and abs(value) <= sys.float_info.max):
+        # No joint sits at infinity (which is how Python reads 1e999), at NaN, or at an
+        # integer too large for a float. And `true` is no number, though Python counts it as 1.
+        if not validate.finite(value):
             raise ValueError(f"must map joint_id to a finite number, "
                              f"got {validate.shown(value)} for '{joint_id}'")
     try:
@@ -1034,7 +1031,7 @@ def check_pose(robot: dict, pose: dict) -> None:
 
 def check_amount(value: float) -> None:
     """A tolerance, a payload or a number of samples: finite, and zero or more."""
-    # The same upper bound as in check_pose. NaN fails it too, being neither above nor
+    # The same upper bound as in validate.finite. NaN fails it too, being neither above nor
     # below anything.
     if not 0 <= value <= sys.float_info.max:
         raise ValueError(f"must be a finite number, zero or more, got {value}")

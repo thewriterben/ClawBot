@@ -71,7 +71,8 @@ def run(kind: str, doc: dict, robots: dict | None = None):
     """Check one document, returning the report."""
     report = validate.Report()
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "fixture.json"
+        path = Path(tmp) / "records" / "fixture.json"
+        path.parent.mkdir()
         path.write_text(json.dumps(doc), encoding="utf-8")
         if kind == "robot":
             validate.check_robot(path, report)
@@ -185,8 +186,8 @@ def test_a_center_of_mass_has_all_three_coordinates():
         doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": at, "source": SRC})
         doc["links"][1].update(mass_g=250, center_of_mass_mm=at)
         said = run("robot", doc).failures
-        for where, field in (("fixture.json link 'arm': ", "center_of_mass_mm"),
-                             ("fixture.json: ", "tool.center_of_mass_mm")):
+        for where, field in (("records/fixture.json link 'arm': ", "center_of_mass_mm"),
+                             ("records/fixture.json: ", "tool.center_of_mass_mm")):
             assert any(line.startswith(where) and field in line for line in said), (at, said)
     doc = robot(tool={"offset": {}, "mass_g": 40, "center_of_mass_mm": whole, "source": SRC})
     doc["links"][1].update(mass_g=250, center_of_mass_mm=whole)
@@ -295,8 +296,8 @@ def test_uncited_joint_is_refused():
     doc = robot()
     del doc["joints"][0]["source"]
     assert run("robot", doc).failures == [
-        "fixture.json joint 'j1': missing required field 'source'; a physical claim needs a "
-        "citation"]
+        "records/fixture.json joint 'j1': missing required field 'source'; a physical claim "
+        "needs a citation"]
 
 
 def test_todo_source_passes_but_is_counted():
@@ -365,7 +366,7 @@ def test_a_weight_or_a_tool_offset_that_nobody_vouches_for_is_refused():
         doc = robot(tool={"offset": {}, **claim})
         doc["links"][1] = {"link_id": "arm", "part_id": "x", **claim}
         assert run("robot", doc).failures == [
-            f"fixture.json: {what} has no source; a physical claim needs a citation"
+            f"records/fixture.json: {what} has no source; a physical claim needs a citation"
             for what in ("link 'arm'", "the tool")], claim
         doc["links"][1]["source"] = doc["tool"]["source"] = SRC
         assert run("robot", doc).failures == [], claim
@@ -391,12 +392,13 @@ def test_a_source_without_a_usable_citation_is_refused_by_name():
             ("harness", ["routing", 0, "travel_limit", 0], " run 'x'", "travel_limit[0].source",
              "run 'x' travel_limit[0]")):
         known = run(kind, whole_record(kind)).failures
-        place = f"fixture.json{entry}: "
+        place = f"records/fixture.json{entry}: "
         for source, words in (
                 ({"url": "x"}, f"{place}missing required field '{field}.citation'{needed}"),
                 ({"citation": ""}, f'{place}{field}.citation is ""; it has to be a string of '
                                    f"length 1 or more{needed}"),
-                ({"citation": " \t\n"}, f"fixture.json: {name} has a source with no citation"),
+                ({"citation": " \t\n"},
+                 f"records/fixture.json: {name} has a source with no citation"),
                 ({"citation": 7}, f"{place}{field}.citation is 7; it has to be a string"),
                 ("a data sheet", f'{place}{field} is "a data sheet"; it has to be an object')):
             said = run(kind, planted(kind, path, source)).failures
@@ -453,7 +455,7 @@ def test_a_fixed_joint_with_limits_is_refused():
     doc = robot()
     doc["joints"][0].update(type="fixed", limits={"lower_rad": -1.5, "source": SRC})
     assert run("robot", doc).failures == [
-        "fixture.json joint 'j1': type 'fixed' carries limits; it never moves, so there is "
+        "records/fixture.json joint 'j1': type 'fixed' carries limits; it never moves, so there is "
         "nothing to limit"]
     doc["joints"][0]["limits"] = None
     assert run("robot", doc).failures == []
@@ -885,8 +887,8 @@ def cable_on(joint: dict, *limits: dict, **run_fields):
 def test_a_cable_limit_for_a_joint_that_nobody_declared_is_refused():
     """It limits nothing, so the joint that was meant is taken to be free."""
     report = cable_on({}, {"joint_id": "j9", "lower_rad": -0.2, "upper_rad": 0.2})
-    assert report.failures == ["h.json run 'wrist': travel_limit of joint 'j9', not in the robot "
-                               "record"]
+    assert report.failures == ["harnesses/h.json run 'wrist': travel_limit of joint 'j9', not in "
+                               "the robot record"]
 
 
 def test_a_cable_limit_with_its_ends_the_wrong_way_round_is_refused():
@@ -896,7 +898,8 @@ def test_a_cable_limit_with_its_ends_the_wrong_way_round_is_refused():
                                                                 "upper_rad (-0.2)"),
             ("prismatic", {"lower_mm": 20, "upper_mm": 5}, "lower_mm (20) exceeds upper_mm (5)")):
         report = cable_on({"type": jtype, "limits": None}, limit)
-        assert report.failures == [f"h.json run 'wrist': travel_limit of joint 'j1': {words}"]
+        assert report.failures == [
+            f"harnesses/h.json run 'wrist': travel_limit of joint 'j1': {words}"]
 
 
 def test_a_cable_limit_with_one_end_is_named():
@@ -926,12 +929,94 @@ def test_a_cable_over_a_joint_that_stands_still_has_nothing_to_check():
 
 
 def test_a_joint_that_follows_one_at_rest_is_at_rest_too():
-    """Whichever of them comes first in the record."""
+    """Whichever of them comes first in the record. Where it stands comes down the chain: 0.5,
+    then 0.5 + 0.25, then -2 times that."""
     def joint(name, **mimic):
         return {"joint_id": name, "type": "revolute", "mimic": mimic or None}
-    chain = [joint("last", joint="next"), joint("next", joint="first"),
-             joint("first", joint="lead", multiplier=0), joint("lead")]
-    assert validate.still(chain) == validate.still(chain[::-1]) == {"first", "next", "last"}
+    chain = [joint("last", joint="next", multiplier=-2),
+             joint("next", joint="first", offset=0.25),
+             joint("first", joint="lead", multiplier=0, offset=0.5), joint("lead")]
+    for joints in chain, chain[::-1]:
+        assert validate.still(joints) == {"first": 0.5, "next": 0.75, "last": -1.5}
+
+
+def standing(rule: dict, **joint) -> list[str]:
+    """What the check says of a robot whose joint j2 follows j1 by this rule."""
+    doc = robot()
+    doc["links"].append({"link_id": "jaw", "part_id": "mechanical/jaw", "source": SRC})
+    doc["joints"].append({**doc["joints"][0], "joint_id": "j2", "parent": "arm", "child": "jaw",
+                          "limits": {"lower_rad": -1, "upper_rad": 1.5, "source": SRC},
+                          "mimic": {"joint": "j1", "multiplier": 0, **rule}, **joint})
+    return run("robot", doc).failures
+
+
+def past(at, stop, unit="rad") -> list[str]:
+    return [f"records/fixture.json joint 'j2': follows joint 'j1' and never moves: it stands at "
+            f"{at} {unit} whatever is set, and its own limit stops it at {stop} {unit} (ADR-0039)"]
+
+
+def test_a_joint_that_never_moves_stands_within_its_own_stops():
+    """No pose is to blame where it does not, so the record is. Nothing said so (ADR-0039)."""
+    assert standing({"offset": 2}) == past(2, 1.5)
+    assert standing({"offset": -1.25}) == past(-1.25, -1)
+    assert standing({"offset": 1.500002}) == past(1.500002, 1.5)
+    for offset in (1.5, 1.5 + 5e-7, -1, -1 - 5e-7, 0):      # at a stop is not past it
+        assert standing({"offset": offset}) == [], offset
+    slides = {"type": "prismatic", "limits": {"lower_mm": 0, "upper_mm": 10, "source": SRC}}
+    assert standing({"offset": 12}, **slides) == past(12, 10, "mm")
+    assert standing({"offset": 10}, **slides) == []
+    # A fixed joint has no value to follow with. That is said, and not where it would stand.
+    fixed = standing({"offset": 2}, type="fixed",
+                     limits={"lower_rad": 0.5, "upper_rad": 1, "source": SRC})
+    assert any("a fixed joint cannot mimic" in words for words in fixed)
+    assert not any("stands" in words for words in fixed)
+
+
+def test_a_stop_or_a_rule_that_nobody_has_sourced_is_none_to_stand_past():
+    todo, ends = {"citation": "TODO(source): measure it"}, {"lower_rad": -1, "upper_rad": 1.5}
+    assert standing({"offset": 2}, limits=None) == []
+    assert standing({"offset": 2}, limits={**ends, "source": todo}) == []
+    assert standing({"offset": 2, "source": todo}) == []
+    # A rule that names no source has that of its joint.
+    assert standing({"offset": 2}, source=todo) == []
+    assert standing({"offset": 2, "source": SRC}, source=todo) == past(2, 1.5)
+    # One stop is enough to stand past, and a joint that moves is for the pose to answer for.
+    assert standing({"offset": 2}, limits={"upper_rad": 1.5, "source": SRC}) == past(2, 1.5)
+    assert standing({"offset": 2}, limits={"lower_rad": -1, "source": SRC}) == []
+    assert standing({"offset": 2, "multiplier": 1}) == []
+
+
+def test_a_cable_too_stops_a_joint_that_never_moves():
+    """It is pulled for as long as the robot stands, whatever is set (ADR-0039)."""
+    todo = {"citation": "TODO(source): measure it"}
+
+    def said(at, limit={}, run={}, top={}) -> list[str]:
+        model = robot()
+        model["links"].append({"link_id": "tip", "part_id": "mechanical/tip", "source": SRC})
+        model["joints"].append({**model["joints"][0], "joint_id": "lead", "parent": "arm",
+                                "child": "tip", "limits": None})
+        model["joints"][0]["mimic"] = {"joint": "lead", "multiplier": 0, "offset": at}
+        return check_folder(robots={"r": model}, harnesses={"h": harness(routing=[
+            {"run_id": "elbow", "crosses": ["j1"], **run, "travel_limit": [
+                {"joint_id": "j1", "lower_rad": -0.2, "upper_rad": 0.2,
+                 "how_determined": "measured", **limit}]}], **top)}).failures
+
+    pulled = ["harnesses/h.json run 'elbow': joint 'j1' follows joint 'lead' and never moves: it "
+              "stands at 0.3 rad whatever is set, and cable run 'elbow' stops it at 0.2 rad "
+              "(ADR-0039)"]
+    assert said(0.3) == pulled
+    assert said(0.2) == said(-0.2) == said(0) == []
+    for part in ("limit", "run", "top"):
+        assert said(0.3, **{part: {"source": todo}}) == [], part
+    assert said(0.3, limit={"source": SRC}, run={"source": todo}) == pulled
+
+
+def test_the_report_names_the_folder_of_each_record():
+    """A robot and a motor in files of one name looked alike in it (ADR-0039)."""
+    report = check_folder(robots={"t": robot(source=None)}, actuators={"t": actuator(source=None)})
+    assert sorted(report.failures) == [
+        "actuators/t.json: source is null; it has to be an object",
+        "robots/t.json: source is null; it has to be an object"]
 
 
 def test_a_cable_limit_in_the_wrong_unit_is_said_once():
@@ -1047,7 +1132,7 @@ def test_a_joint_whose_actuator_has_no_record_is_refused():
     doc["joints"][0]["actuator_id"] = "a"
     code, said = check(robots=doc)
     assert code == 1
-    assert "FAIL fixture joint 'j1': actuator_id 'a' is not in data/actuators/" in said
+    assert "FAIL robots/fixture.json joint 'j1': actuator_id 'a' is not in data/actuators/" in said
     code, said = check(robots=doc, actuators=actuator())
     assert code == 0 and "all valid" in said
 
@@ -1147,7 +1232,8 @@ def test_two_files_that_hold_one_name_are_reported():
             ("harness", "harnesses", harness(harness_id="n"))):
         files = {"robots": {"f": robot()}}
         files[directory] = {**files.get(directory, {}), "a": record, "b": record}
-        words = f"a.json and b.json: each is the record of {kind} 'n'"
+        words = (f"{directory}/a.json and {directory}/b.json: each is the record of {kind} "
+                 f"'n'")
         assert refuses(check_folder(**files), words), kind
         del files[directory]["b"]
         assert not refuses(check_folder(**files), "each is the record of"), kind
@@ -1163,15 +1249,15 @@ def test_a_field_that_a_file_gives_twice_is_reported():
         before = check_folder(**files).failures
         files[directory]["n"] = given_twice(record, "schema_version", 7)
         [fault] = set(check_folder(**files).failures) - set(before)
-        assert fault.startswith("n.json: schema_version is given more than once, first as 7 and "
-                                "last as 0; it has to be given once"), (directory, fault)
+        assert fault.startswith(f"{directory}/n.json: schema_version is given more than once, "
+                                f"first as 7 and last as 0; it has to be given once"), fault
     # What the last value does to the rest of the record is not said: it may not be the one meant.
     turned = robot()
     turned["joints"][0]["limits"]["upper_rad"] = -9
     assert check_folder(robots={"n": turned}).failures
     [fault] = check_folder(robots={"n": given_twice(turned, "upper_rad", 1.5)}).failures
-    assert fault.startswith("n.json joint 'j1': limits.upper_rad is given more than once, first "
-                            "as 1.5 and last as -9"), fault
+    assert fault.startswith("robots/n.json joint 'j1': limits.upper_rad is given more than once, "
+                            "first as 1.5 and last as -9"), fault
 
 
 def test_a_size_to_make_a_part_from_needs_a_source():
@@ -1201,17 +1287,17 @@ def test_a_faulty_robot_hides_nothing_about_the_ones_after_it():
 
     report = check_folder(robots=robots, assemblies=assemblies, harnesses=harnesses)
     assert report.failures == [
-        "a.json joint 'j1': axis is the zero vector, or not finite",
-        "b.json: missing required field 'schema_version'",
-        "b.json: missing required field 'kind'",
-        "z.json joint 'j1': axis is the zero vector, or not finite",
-        "z joint 'j1': actuator_id 'gone' is not in data/actuators/",
-        "assembly-z.json step 's': joins link 'gone', not in the robot record",
-        "harness-z.json channel for 'gone': joint 'gone' is not in the robot record"]
+        "robots/a.json joint 'j1': axis is the zero vector, or not finite",
+        "robots/b.json: missing required field 'schema_version'",
+        "robots/b.json: missing required field 'kind'",
+        "robots/z.json joint 'j1': axis is the zero vector, or not finite",
+        "robots/z.json joint 'j1': actuator_id 'gone' is not in data/actuators/",
+        "assemblies/assembly-z.json step 's': joins link 'gone', not in the robot record",
+        "harnesses/harness-z.json channel for 'gone': joint 'gone' is not in the robot record"]
     # The file of `b` is there, so these two must not say that it is missing.
     assert [warning for warning in report.warnings if "robot_id" in warning] == [
         f"{name}-b.json: robot_id 'b' has no complete record in data/robots/, so this file "
-        f"was not checked against it" for name in ("assembly", "harness")]
+        f"was not checked against it" for name in ("assemblies/assembly", "harnesses/harness")]
 
 
 def test_a_value_of_the_wrong_type_ends_the_check_of_its_own_robot_only():
@@ -1224,13 +1310,13 @@ def test_a_value_of_the_wrong_type_ends_the_check_of_its_own_robot_only():
                                       "m": robot(**{field: value}),
                                       "z": robot(robot_id="z", source=None)})
         assert report.failures == [
-            "a.json: source is null; it has to be an object", f"m.json: {words}",
-            "z.json: source is null; it has to be an object"]
+            "robots/a.json: source is null; it has to be an object", f"robots/m.json: {words}",
+            "robots/z.json: source is null; it has to be an object"]
 
     odd = robot()
     odd["joints"][0]["actuator_id"] = ["servo"]
     assert check_folder(robots={"odd": odd}).failures == [
-        "odd.json joint 'j1': actuator_id is [\"servo\"]; it has to be a string"]
+        "robots/odd.json joint 'j1': actuator_id is [\"servo\"]; it has to be a string"]
 
 
 if __name__ == "__main__":

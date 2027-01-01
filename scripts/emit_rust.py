@@ -18,7 +18,8 @@ which are advice. Here they are compile errors:
   them**, because ADR-0004 says stall may never feed a capacity derivation. A
   consumer that wants the fraction must write it themselves, where review sees it.
 * Unknown is `Option`, never a sentinel zero — invariant #3, enforced by the
-  compiler rather than by having read a document.
+  compiler rather than by having read a document. A number whose source is still
+  a placeholder is unknown too: it is left out, like one nobody gave (ADR-0039).
 
 The type definitions live in this file as a literal header and the records are
 generated below it. If a type needs changing, change it *here* — editing
@@ -30,7 +31,9 @@ import json
 import sys
 from pathlib import Path
 
-import validate   # what counts as a center of mass is settled there, once (ADR-0031)
+# What counts as a center of mass and as a placeholder is settled there, once (ADR-0031,
+# ADR-0028).
+import validate
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "bindings" / "rust" / "src" / "lib.rs"
@@ -323,8 +326,10 @@ impl fmt::Display for JointType {
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Mimic {
     pub joint: &'static str,
-    pub multiplier: f64,
-    pub offset: f64,
+    /// `None`, like `offset`, while the record has only a placeholder for a source:
+    /// the joint follows all the same, and nobody has said how (ADR-0039).
+    pub multiplier: Option<f64>,
+    pub offset: Option<f64>,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -351,8 +356,10 @@ pub struct Link {
     pub part_id: Option<&'static str>,
     pub provenance_sha256: Option<&'static str>,
     /// Bounding box of a fabricated link, in millimetres. Declared design intent,
-    /// not a measurement.
+    /// not a measurement. `None` for a fabricated link too, while the record has
+    /// only a placeholder for a source (ADR-0039).
     pub make_size_mm: Option<Vec3>,
+    /// Given for every fabricated link, and for no other.
     pub make_material: Option<&'static str>,
     /// Only where the mass is not obtainable from `part_id` or the provenance
     /// record. `None` means a static capacity derivation reports incomplete
@@ -370,7 +377,9 @@ pub struct Joint {
     pub kind: JointType,
     pub parent: &'static str,
     pub child: &'static str,
-    pub origin: Transform,
+    /// `None`, like `axis` and `gear_ratio`, while the record has only a placeholder
+    /// for a source. It never means the origin of the parent (ADR-0039).
+    pub origin: Option<Transform>,
     /// `None` where the format or the author did not state one. Never defaulted
     /// to (1,0,0) here, whatever `urdfdom` does (ADR-0007).
     pub axis: Option<Vec3>,
@@ -673,6 +682,8 @@ pub struct Harness {
     pub id: &'static str,
     pub robot_id: &'static str,
     pub controller_part_id: Option<&'static str>,
+    /// A channel that has only a placeholder for a source is not among them: nobody
+    /// has said yet how that joint is wired (ADR-0039).
     pub channels: &'static [Channel],
     pub routing: &'static [CableRun],
     pub power: Power,
@@ -717,6 +728,15 @@ pub fn harness_for(robot_id: &str) -> Option<&'static Harness> {
 '''
 
 
+def given(part: dict | None, record: dict | None = None) -> dict:
+    """A part of a record with the numbers its source answers for, or nothing while that
+    source is still a placeholder: such a number is one nobody gave (ADR-0028, ADR-0039).
+    `record` answers for a part that has no source of its own: one of an actuator or of a
+    harness, or how a joint follows another."""
+    part = validate.sourced(part or {}, record or {})
+    return {} if validate.cites_placeholder(part["source"]) else part
+
+
 def render_vec3(value, default=0.0) -> str:
     value = value or {}
     return (f"Vec3 {{ x: {float(value.get('x', default))!r}_f64, "
@@ -735,7 +755,7 @@ def render_transform(origin) -> str:
 
 
 def render_limits(limits) -> str:
-    if not limits:
+    if not limits or not given(limits):
         return "None"
     def rad(key):
         v = limits.get(key)
@@ -753,13 +773,17 @@ def render_limits(limits) -> str:
 
 
 def render_joint(joint: dict) -> str:
-    mimic = joint.get("mimic")
+    said, mimic = given(joint), joint.get("mimic")
+    rule = given(mimic, joint)
+    # A follower stays one when nobody has sourced how it follows: without its `mimic` it
+    # would be a joint that can be commanded.
     mimic_rs = "None" if not mimic else (
         "Some(Mimic { joint: " + rs_str(mimic["joint"]) +
-        f", multiplier: {float(mimic.get('multiplier', 1))!r}_f64"
-        f", offset: {float(mimic.get('offset', 0))!r}_f64 }})")
-    axis = joint.get("axis")
+        f", multiplier: {rs_f64(rule.get('multiplier', 1) if rule else None)}"
+        f", offset: {rs_f64(rule.get('offset', 0) if rule else None)} }})")
+    axis = said.get("axis")
     axis_rs = "None" if not axis else f"Some({render_vec3(axis)})"
+    origin = f"Some({render_transform(said['origin'])})" if "origin" in said else "None"
     kind = joint["type"].capitalize()
     return (
         "        Joint {\n"
@@ -767,21 +791,21 @@ def render_joint(joint: dict) -> str:
         f"            kind: JointType::{kind},\n"
         f"            parent: {rs_str(joint['parent'])},\n"
         f"            child: {rs_str(joint['child'])},\n"
-        f"            origin: {render_transform(joint.get('origin'))},\n"
+        f"            origin: {origin},\n"
         f"            axis: {axis_rs},\n"
         f"            limits: {render_limits(joint.get('limits'))},\n"
         f"            mimic: {mimic_rs},\n"
         f"            actuator_id: {rs(joint.get('actuator_id'))},\n"
-        f"            gear_ratio: {rs_f64(joint.get('gear_ratio'))},\n"
+        f"            gear_ratio: {rs_f64(said.get('gear_ratio'))},\n"
         "        },\n"
     )
 
 
 def render_link(link: dict) -> str:
-    make = link.get("make")
+    make, said = link.get("make"), given(link)
     prov = link.get("provenance_ref") or {}
-    size = "None" if not make else f"Some({render_vec3(make['size_mm'])})"
-    at = validate.center_of_mass(link)
+    size = f"Some({render_vec3(make['size_mm'])})" if make and said else "None"
+    at = validate.center_of_mass(said)
     centre = "None" if at is None else f"Some({render_vec3(at)})"
     return (
         "        Link {\n"
@@ -790,7 +814,7 @@ def render_link(link: dict) -> str:
         f"            provenance_sha256: {rs(prov.get('artifact_sha256'))},\n"
         f"            make_size_mm: {size},\n"
         f"            make_material: {rs(make.get('material') if make else None)},\n"
-        f"            mass_g: {rs_f64(link.get('mass_g'))},\n"
+        f"            mass_g: {rs_f64(said.get('mass_g'))},\n"
         f"            center_of_mass_mm: {centre},\n"
         "        },\n"
     )
@@ -829,30 +853,39 @@ def basis_rs(value) -> str:
 
 
 def render_actuator(act: dict) -> str:
+    def rows(name: str) -> list[dict]:
+        return [row for row in act.get(name) or [] if given(row, act)]
+
     stall = "".join(
         f"            StallTorque {{ newton_metres: {float(r['value'])!r}_f64, "
         f"at_volts: {float(r['at_volts'])!r}_f64, at_amps: {rs_f64(r.get('at_amps'))} }},\n"
-        for r in act.get("stall_torque_nm") or [])
+        for r in rows("stall_torque_nm"))
     cont = "".join(
         f"            ContinuousTorque {{ newton_metres: {float(r['value'])!r}_f64, "
         f"at_volts: {float(r['at_volts'])!r}_f64, "
         f"how_determined: {rs_str(r['how_determined'])} }},\n"
-        for r in act.get("continuous_torque_nm") or [])
+        for r in rows("continuous_torque_nm"))
     holding = "".join(
         f"            HoldingTorque {{ newton_metres: {float(r['value'])!r}_f64, "
         f"at_amps: {float(r['at_amps'])!r}_f64 }},\n"
-        for r in act.get("holding_torque_nm") or [])
+        for r in rows("holding_torque_nm"))
     stall_f = "".join(
         f"            StallForce {{ newtons: {float(r['value'])!r}_f64, "
         f"at_volts: {float(r['at_volts'])!r}_f64, "
         f"at_amps: {rs_f64(r.get('at_amps'))} }},\n"
-        for r in act.get("stall_force_n") or [])
+        for r in rows("stall_force_n"))
     cont_f = "".join(
         f"            ContinuousForce {{ newtons: {float(r['value'])!r}_f64, "
         f"at_volts: {float(r['at_volts'])!r}_f64, "
         f"how_determined: {rs_str(r['how_determined'])} }},\n"
-        for r in act.get("continuous_force_n") or [])
-    gearbox = act.get("gearbox") or {}
+        for r in rows("continuous_force_n"))
+    said, box = given(act), validate.sourced(act.get("gearbox") or {}, act)
+    gearbox = given(box)
+
+    def spread(name: str) -> str:
+        # A range with a source of its own is known, also in a gearbox that has none.
+        return range_rs(box.get(name) and given(box[name], box))
+
     backlash = gearbox.get("backlash_rad")
     return (
         "    Actuator {\n"
@@ -865,19 +898,18 @@ def render_actuator(act: dict) -> str:
         f"        holding_torque: &[\n{holding}        ],\n"
         f"        stall_force: &[\n{stall_f}        ],\n"
         f"        continuous_force: &[\n{cont_f}        ],\n"
-        f"        duty_cycle_pct: {rs_f64(act.get('duty_cycle_pct'))},\n"
+        f"        duty_cycle_pct: {rs_f64(said.get('duty_cycle_pct'))},\n"
         f"        continuous_torque: &[\n{cont}        ],\n"
         f"        gear_ratio: {rs_f64(gearbox.get('ratio'))},\n"
         f"        backlash_rad: "
         + ("None" if backlash is None else f"Some(Radians({float(backlash)!r}_f64))")
         + ",\n"
-        f"        mass_g: {rs_f64(act.get('mass_g'))},\n"
-        f"        starting_torque_nm: {range_rs(gearbox.get('starting_torque_nm'))},\n"
-        f"        backdriving_torque_nm: "
-        f"{range_rs(gearbox.get('backdriving_torque_nm'))},\n"
-        f"        basis: {basis_rs(gearbox.get('basis') or act.get('basis'))},\n"
+        f"        mass_g: {rs_f64(said.get('mass_g'))},\n"
+        f"        starting_torque_nm: {spread('starting_torque_nm')},\n"
+        f"        backdriving_torque_nm: {spread('backdriving_torque_nm')},\n"
+        f"        basis: {basis_rs(gearbox.get('basis') or said.get('basis'))},\n"
         f"        spread_pct: "
-        f"{rs_f64(gearbox.get('spread_pct') or act.get('spread_pct'))},\n"
+        f"{rs_f64(gearbox.get('spread_pct') or said.get('spread_pct'))},\n"
         "    },\n"
     )
 
@@ -915,7 +947,9 @@ def render_channel(ch: dict) -> str:
     )
 
 
-def render_run(run: dict) -> str:
+def render_run(run: dict, harness: dict | None = None) -> str:
+    """A run is never left out: one whose source is a placeholder crosses its joints all
+    the same, and counts as unchecked (ADR-0012)."""
     def mm(v):
         return "None" if v is None else f"Some(Millimetres({float(v)!r}_f64))"
     crosses = ", ".join(rs_str(j) for j in run.get("crosses") or [])
@@ -926,8 +960,9 @@ def render_run(run: dict) -> str:
         f"upper: {rad_rs(t.get('upper_rad'))}, "
         f"lower_mm: {mm(t.get('lower_mm'))}, upper_mm: {mm(t.get('upper_mm'))}, "
         f"how_determined: {rs_str(t.get('how_determined', ''))} }},\n"
-        for t in run.get("travel_limit") or [])
-    permits = run.get("permits_full_travel")
+        for t in run.get("travel_limit") or []
+        if given(t, validate.sourced(run, harness or {})))
+    permits = given(run, harness).get("permits_full_travel")
     return (
         "        CableRun {\n"
         f"            id: {rs_str(run.get('run_id', ''))},\n"
@@ -941,9 +976,9 @@ def render_run(run: dict) -> str:
 
 
 def render_harness(h: dict) -> str:
-    channels = "".join(render_channel(c) for c in h.get("channels") or [])
-    routing = "".join(render_run(r) for r in h.get("routing") or [])
-    power = h.get("power") or {}
+    channels = "".join(render_channel(c) for c in h.get("channels") or [] if given(c, h))
+    routing = "".join(render_run(r, h) for r in h.get("routing") or [])
+    power = given(h.get("power"), h)
     shared = power.get("shared_with_logic")
     controller = (h.get("controller") or {}).get("part_id")
     return (

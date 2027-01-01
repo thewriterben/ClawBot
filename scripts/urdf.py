@@ -138,6 +138,16 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             return [math.nan] * count       # nobody gets these: the import stops further down
         return found
 
+    def one(element, tag: str, part: str):
+        """The element of this kind inside another one, or None where the file has none. Of two,
+        nothing says which one counts: the import names them and stops (ADR-0039)."""
+        found = element.findall(tag)
+        if len(found) > 1:
+            inside = " in <inertial>" if element.tag == "inertial" else ""
+            unreadable.append(f"{part}: <{tag}>{inside} is given {len(found)} times; it has to be "
+                              f"given once, because nothing says which one counts (ADR-0039)")
+        return found[0] if found else None
+
     def link_id(name: str) -> str:
         slug = slugify(name)
         if slug != name:
@@ -150,15 +160,16 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         link = {"link_id": link_id(name),
                 "source": {"citation": f"URDF import from {path.name}"}}
 
-        part, inertial = f"link '{link['link_id']}'", element.find("inertial")
-        mass = numbers(inertial.find("mass"), "value", part) if inertial is not None else None
+        part = f"link '{link['link_id']}'"
+        inertial = one(element, "inertial", part)
+        mass = None if inertial is None else numbers(one(inertial, "mass", part), "value", part)
         if mass is not None:
             # URDF mass is kilograms (REP-103); this repo is grams.
             link["mass_g"] = mass[0] * 1000.0
             # THE SAME RULE AS FOR A LIMIT. A missing origin is the link's own to urdfdom,
             # and a weight there does not load the joint that moves the link. Here it is
             # absent (ADR-0031).
-            xyz = numbers(inertial.find("origin"), "xyz", part, 3)
+            xyz = numbers(one(inertial, "origin", part), "xyz", part, 3)
             if xyz is not None:
                 link["center_of_mass_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
             elif link["mass_g"]:
@@ -193,7 +204,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         part = f"joint '{jid}'"
         # `or` is wrong on an Element: one with no children is falsy, so a present
         # <parent> would fall through to the fallback every time.
-        parent_el, child_el = element.find("parent"), element.find("child")
+        parent_el, child_el = one(element, "parent", part), one(element, "child", part)
         joint = {
             "joint_id": jid,
             "type": jtype,
@@ -203,7 +214,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
             "source": {"citation": f"URDF import from {path.name}"},
         }
 
-        origin = element.find("origin")
+        origin = one(element, "origin", part)
         xyz, rpy = numbers(origin, "xyz", part, 3), numbers(origin, "rpy", part, 3)
         if xyz:
             joint["origin"]["xyz_mm"] = {k: v * MM_PER_M for k, v in zip("xyz", xyz)}
@@ -213,7 +224,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
         # THE AXIS RULE. urdfdom defaults a missing axis to (1,0,0) with a debug
         # log. Absent here means absent; if it was absent and the type needs one,
         # the fact that the FORMAT would have supplied it is recorded as the source.
-        axis = numbers(element.find("axis"), "xyz", part, 3)
+        axis = numbers(one(element, "axis", part), "xyz", part, 3)
         if axis:
             joint["axis"] = dict(zip("xyz", axis))
         elif jtype in ("revolute", "continuous", "prismatic"):
@@ -226,7 +237,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
 
         # THE LIMIT RULE. A missing lower/upper is 0 to urdfdom. Here it is absent.
         # What its numbers are measured in depends on the type, and so do the names here.
-        limit = element.find("limit")
+        limit = one(element, "limit", part)
         if limit is not None and jtype not in validate.NEEDS_AXIS:
             unmeasured.append(f"'{jid}'")
             joint["limits"] = None
@@ -269,7 +280,7 @@ def import_urdf(path: Path, robot_id: str | None) -> tuple[dict, list]:
                 notes.append(f"joint '{jid}': type '{jtype}' with no <limit>. "
                              f"urdfdom refuses to parse this document")
 
-        mimic = element.find("mimic")
+        mimic = one(element, "mimic", part)
         if mimic is not None:
             lead = slugify(mimic.get("joint", ""))
             joint["mimic"] = {"joint": lead}

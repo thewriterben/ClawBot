@@ -239,6 +239,137 @@ def test_a_string_channel_id_survives_as_a_name():
     assert 'ChannelId::Name("AX-12/ID3")' in rendered
 
 
+# ------------------------- a value on a placeholder is one that nobody gave (ADR-0039)
+
+SRC = {"citation": "a ruler"}
+TODO = {"citation": "TODO(source): measure it"}
+
+
+def fields(rendered: str) -> dict:
+    """field -> value, for each line of a rendered part that gives one."""
+    return dict(line.strip().rstrip(",").split(": ", 1)
+                for line in rendered.splitlines() if ": " in line)
+
+
+def test_a_joint_leaves_out_what_rests_on_a_placeholder():
+    """It stood there as if somebody had measured it. Each part goes by its own source."""
+    def joint(source=SRC, limits=SRC, mimic=SRC) -> dict:
+        return fields(emit_rust.render_joint({
+            "joint_id": "j2", "type": "revolute", "parent": "a", "child": "b", "source": source,
+            "origin": {"xyz_mm": {"x": 1, "y": 2, "z": 3}}, "axis": {"x": 0, "y": 0, "z": 1},
+            "gear_ratio": 4, "limits": {"lower_rad": -1, "upper_rad": 1.5, "source": limits},
+            "mimic": {"joint": "j1", "multiplier": 2, "offset": 0.5,
+                      **({"source": mimic} if mimic else {})}}))
+    known = joint()
+    assert known["origin"].startswith(
+        "Some(Transform { xyz_mm: Vec3 { x: 1.0_f64, y: 2.0_f64, z: 3.0_f64 }, ")
+    assert known["axis"] == "Some(Vec3 { x: 0.0_f64, y: 0.0_f64, z: 1.0_f64 })"
+    assert known["gear_ratio"] == "Some(4.0_f64)"
+    assert known["limits"].startswith(
+        "Some(JointLimits { lower: Some(Radians(-1.0_f64)), upper: Some(Radians(1.5_f64)), ")
+    assert known["mimic"] == (
+        'Some(Mimic { joint: "j1", multiplier: Some(2.0_f64), offset: Some(0.5_f64) })')
+    gone = {"origin": "None", "axis": "None", "gear_ratio": "None"}
+    assert joint(source=TODO) == {**known, **gone}
+    assert joint(limits=TODO) == {**known, "limits": "None"}
+    # That it follows j1 stays said. Only by how much is unknown.
+    follows = {"mimic": 'Some(Mimic { joint: "j1", multiplier: None, offset: None })'}
+    assert joint(mimic=TODO) == {**known, **follows}
+    assert joint(source=TODO, mimic=None) == {**known, **gone, **follows}
+    # What a rule leaves out is no unknown: the multiplier is 1 then, and the offset 0.
+    plain = emit_rust.render_joint({"joint_id": "j2", "type": "revolute", "parent": "a",
+                                    "child": "b", "source": SRC, "mimic": {"joint": "j1"}})
+    assert fields(plain)["mimic"] == (
+        'Some(Mimic { joint: "j1", multiplier: Some(1.0_f64), offset: Some(0.0_f64) })')
+
+
+def test_a_link_leaves_out_its_sizes_on_a_placeholder_and_keeps_what_it_is_made_of():
+    def link(source) -> dict:
+        return fields(emit_rust.render_link({
+            "link_id": "l", "mass_g": 7, "center_of_mass_mm": {"x": 4, "y": 5, "z": 6},
+            "make": {"size_mm": {"x": 1, "y": 2, "z": 3}, "material": "petg"}, "source": source}))
+    known = link(SRC)
+    assert known["make_size_mm"] == "Some(Vec3 { x: 1.0_f64, y: 2.0_f64, z: 3.0_f64 })"
+    assert known["center_of_mass_mm"] == "Some(Vec3 { x: 4.0_f64, y: 5.0_f64, z: 6.0_f64 })"
+    assert (known["mass_g"], known["make_material"]) == ("Some(7.0_f64)", 'Some("petg")')
+    assert link(TODO) == {**known, "make_size_mm": "None", "mass_g": "None",
+                          "center_of_mass_mm": "None"}
+
+
+def test_an_actuator_leaves_out_what_rests_on_a_placeholder():
+    def actuator(source=SRC, row=SRC, gearbox=SRC, spread=SRC) -> str:
+        def by(one, **part) -> dict:
+            return {**part, **({"source": one} if one else {})}
+        return emit_rust.render_actuator(by(
+            source, actuator_id="m", type="dc-gearmotor", mass_g=13, duty_cycle_pct=30,
+            stall_torque_nm=[by(row, value=1.5, at_volts=6), by(SRC, value=2.5, at_volts=12)],
+            gearbox=by(gearbox, ratio=50, backlash_rad=0.01, basis="this-unit", spread_pct=5,
+                       starting_torque_nm=by(spread, min=0.1, max=0.2, how_determined="measured"))))
+    text, known = actuator(), fields(actuator())
+    assert "newton_metres: 1.5_f64" in text and "newton_metres: 2.5_f64" in text
+    assert (known["mass_g"], known["duty_cycle_pct"]) == ("Some(13.0_f64)", "Some(30.0_f64)")
+    assert (known["gear_ratio"], known["backlash_rad"], known["basis"], known["spread_pct"]) == (
+        "Some(50.0_f64)", "Some(Radians(0.01_f64))", "Some(Basis::ThisUnit)", "Some(5.0_f64)")
+    assert known["starting_torque_nm"].startswith("Some(TorqueRange { min: 0.1_f64, max: 0.2_f64, ")
+    # One row, and only that row.
+    assert actuator(row=TODO) == "".join(line for line in text.splitlines(True)
+                                         if "newton_metres: 1.5_f64" not in line)
+    box = {"gear_ratio": "None", "backlash_rad": "None", "basis": "None", "spread_pct": "None"}
+    top = {"mass_g": "None", "duty_cycle_pct": "None"}
+    spread = {"starting_torque_nm": "None"}
+    assert fields(actuator(gearbox=TODO)) == {**known, **box}   # its range has a source of its own
+    assert fields(actuator(spread=TODO)) == {**known, **spread}
+    assert fields(actuator(gearbox=TODO, spread=None)) == {**known, **box, **spread}
+    assert fields(actuator(source=TODO)) == {**known, **top}
+    bare = actuator(source=TODO, row=None, gearbox=None, spread=None)
+    assert fields(bare) == {**known, **top, **box, **spread}
+    assert "newton_metres: 1.5_f64" not in bare and "newton_metres: 2.5_f64" in bare
+    # The same in each table, and for what the record says about all its numbers.
+    volts, amps, how = {"at_volts": 6}, {"at_amps": 2}, {"how_determined": "measured"}
+    for name, at in (("stall_torque_nm", volts), ("continuous_torque_nm", {**volts, **how}),
+                     ("holding_torque_nm", amps), ("stall_force_n", volts),
+                     ("continuous_force_n", {**volts, **how})):
+        table = emit_rust.render_actuator({
+            "actuator_id": "m", "type": "servo", "source": SRC,
+            name: [{"value": 1.5, **at, "source": TODO}, {"value": 2.5, **at, "source": SRC}]})
+        assert "1.5_f64" not in table and "2.5_f64" in table, name
+    for source, said in ((SRC, ("Some(Basis::ModelTypical)", "Some(30.0_f64)")),
+                         (TODO, ("None", "None"))):
+        whole = fields(emit_rust.render_actuator({
+            "actuator_id": "m", "type": "servo", "source": source, "basis": "model-typical",
+            "spread_pct": 30}))
+        assert (whole["basis"], whole["spread_pct"]) == said
+
+
+def test_a_harness_leaves_out_what_rests_on_a_placeholder_and_never_a_cable_run():
+    """A cable crosses its joints whether or not somebody has looked how far it lets them go."""
+    def harness(source=SRC, channel=SRC, run=SRC, limit=SRC, power=SRC) -> str:
+        def by(one, **part) -> dict:
+            return {**part, **({"source": one} if one else {})}
+        return emit_rust.render_harness(by(
+            source, harness_id="h", robot_id="r", power=by(power, supply_volts=12,
+                                                           shared_with_logic=False),
+            channels=[by(channel, joint_id="j1", channel=3, zero_offset_rad=0.1)],
+            routing=[by(run, run_id="loom", crosses=["j1"], permits_full_travel=True,
+                        travel_limit=[by(limit, joint_id="j1", lower_rad=-0.2, upper_rad=0.2,
+                                         how_determined="measured")])]))
+    parts = {"channel": ("zero_offset: Some(Radians(0.1_f64))", "Channel {"),
+             "run": ("permits_full_travel: Some(true)",),
+             "limit": ("HarnessTravelLimit { ", "upper: Some(Radians(0.2_f64))"),
+             "power": ("supply_volts: Some(12.0_f64)", "shared_with_logic: Some(false)")}
+    def there(text) -> set:
+        """Which of these parts the text holds, each of them whole or not at all."""
+        held = {part: {words in text for words in said} for part, said in parts.items()}
+        assert all(len(found) == 1 for found in held.values()), held
+        assert 'id: "loom"' in text and 'crosses: &["j1"]' in text      # the run, in each of them
+        return {part for part, found in held.items() if found == {True}}
+    assert there(harness()) == there(harness(source=TODO)) == set(parts)
+    for part in parts:
+        assert there(harness(**{part: TODO})) == set(parts) - {part}, part
+    assert there(harness(run=TODO, limit=None)) == {"channel", "power"}
+    assert there(harness(source=TODO, channel=None, run=None, limit=None, power=None)) == set()
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failed = 0

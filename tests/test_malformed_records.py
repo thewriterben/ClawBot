@@ -34,7 +34,8 @@ def failures(kind: str, files: list) -> list[str]:
             (folder / f"{i:05}.json").write_bytes(text)
         counts = validate.check_data(Path(data), report)
     assert counts[kind] == len(files) + 1
-    others = [said for said in report.failures if not said.startswith(f"{len(files):05}.json: ")]
+    last = f"{DIRECTORY[kind]}/{len(files):05}.json: "
+    others = [said for said in report.failures if not said.startswith(last)]
     assert len(others) < len(report.failures), f"the last {kind} was not checked"
     return others
 
@@ -45,7 +46,7 @@ def beyond(kind: str, record: dict, files: list) -> list[set[str]]:
     for line in failures(kind, [record, *files]):
         name, dot_json, words = line.partition(".json")
         if dot_json:
-            said[int(name)].add(words)
+            said[int(name.rpartition("/")[2])].add(words)
     return [lines - said[0] for lines in said[1:]]
 
 
@@ -94,15 +95,17 @@ def test_no_value_anywhere_ends_the_whole_check():
 
 
 def test_the_failure_names_the_file_and_what_is_wrong_there():
-    for kind in DIRECTORY:
-        assert failures(kind, [[]]) == ["00000.json: the record is []; it has to be an object"]
+    for kind, folder in DIRECTORY.items():
+        assert failures(kind, [[]]) == [
+            f"{folder}/00000.json: the record is []; it has to be an object"]
     for kind, field in (("robot", "joints"), ("assembly", "steps"), ("harness", "routing")):
-        assert f"00000.json: {field} is 5; it has to be an array" in failures(
+        assert f"{DIRECTORY[kind]}/00000.json: {field} is 5; it has to be an array" in failures(
             kind, [{**whole_record(kind), field: 5}])
 
 
 def test_a_file_that_is_no_text_or_no_json_is_reported_too():
-    for kind in DIRECTORY:
-        assert failures(kind, [b'{"source": "\xff"}'])[0].startswith("00000.json: not UTF-8 text")
-        assert failures(kind, [b"{"])[0].startswith("00000.json: invalid JSON")
+    for kind, folder in DIRECTORY.items():
+        first = f"{folder}/00000.json: "
+        assert failures(kind, [b'{"source": "\xff"}'])[0].startswith(f"{first}not UTF-8 text")
+        assert failures(kind, [b"{"])[0].startswith(f"{first}invalid JSON")
         assert "nested too deeply to be read" in failures(kind, [b"[" * 200_000])[0]

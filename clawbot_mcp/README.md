@@ -49,8 +49,9 @@ building on this surface, carry the caveats through.
 
 An input that cannot be used comes back as an error whose text says which one, and why: a
 `robot_id`, `assembly_id` or `harness_id` with no record; an assembly or a harness recorded for
-another robot; a `pose_json` that is not JSON, is not finite numbers, names a joint the robot does
-not have, gives one twice (ADR-0038), or puts one where it cannot stand (ADR-0029); a `target_mm`
+another robot; a `pose_json` that is not JSON, is not finite numbers (`true` and `false` are none,
+ADR-0039), names a joint the robot does not have, gives one twice (ADR-0038), or puts one where it
+cannot stand (ADR-0029); a `target_mm`
 that is not three finite numbers; a `tolerance_mm`, `payload_g` or `samples` that is not finite or is below zero. It is
 raised as a `ToolError`, because from SDK 2.1 on an ordinary exception counts as a crash: the
 caller reads only which tool failed, and the rest is in the server's log.
@@ -60,7 +61,8 @@ for a joint it does not mention, and so is an empty one.
 
 A fault in a record is not a mistake of the caller. The answer is `incomplete` then, and names
 the fault: a joint that leads to a link nobody declared, a number without a source, a field
-that the schema does not know (ADR-0034). `list_robots` and `list_actuators` show such a record
+that the schema does not know (ADR-0034), a joint that never moves and stands past its stop
+(ADR-0039). `list_robots` and `list_actuators` show such a record
 with its id and its `fault`, and the others in full.
 
 A file that cannot be read leaves nothing to answer from, and neither do two files of one name.
